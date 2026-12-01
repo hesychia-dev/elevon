@@ -9,7 +9,6 @@ use crate::{
 };
 
 pub struct ProxyState {
-    pub docker: Arc<bollard::Docker>,
     pub registry: Arc<ProxyRegistry>,
     pub proxy_socket: Arc<Socket>,
 }
@@ -17,7 +16,6 @@ pub struct ProxyState {
 impl ProxyState {
     pub fn new(env: &ElevonEnv) -> Arc<Self> {
         Arc::new(ProxyState {
-            docker: Arc::new(bollard::Docker::connect_with_defaults().unwrap()),
             registry: Arc::new(ProxyRegistry::new(env)),
             proxy_socket: Arc::new(Socket::new(SocketType::Proxy, true).unwrap()),
         })

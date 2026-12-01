@@ -47,15 +47,15 @@ impl DynamicCert {
         )
     }
 
-    pub fn remove_cert(&self, domain: &str) -> Result<()> {
-        self.0.rcu(|current| {
-            let mut next = (**current).clone();
-            next.remove(domain);
-            next
-        });
-
-        Ok(())
-    }
+    //     pub fn remove_cert(&self, domain: &str) -> Result<()> {
+    //         self.0.rcu(|current| {
+    //             let mut next = (**current).clone();
+    //             next.remove(domain);
+    //             next
+    //         });
+    //
+    //         Ok(())
+    //     }
 
     fn get_stored_key_paths(
         &self,

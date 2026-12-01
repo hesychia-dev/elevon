@@ -34,8 +34,8 @@ pub struct AgentRouting {
 #[derive(Debug, Clone)]
 struct AppEntry {
     app_id: String,
+    deployment_id: String,
     status: DeploymentStatus,
-    container_id: Option<String>,
     routing: Option<AppRoutingPayload>,
 }
 
@@ -43,19 +43,11 @@ impl From<&DeployAppData> for AppEntry {
     fn from(value: &DeployAppData) -> Self {
         Self {
             app_id: value.app_id.clone(),
+            deployment_id: value.deployment_id.clone(),
             status: value.status.clone(),
-            container_id: value.container_id.clone(),
             routing: value.routing.clone(),
         }
     }
-}
-
-#[derive(Debug, Clone)]
-struct RouteEntry {
-    app_id: String,
-    deployment_id: String,
-    container_id: Option<String>,
-    payload: AppRoutingPayload,
 }
 
 pub struct ProxyRegistry {
@@ -90,9 +82,11 @@ impl ProxyRegistry {
     pub fn upsert(&self, app: DeployAppData) -> Result<()> {
         let routing = self.check_deployment(&app)?;
 
+        let app_entry = Arc::new(AppEntry::from(&app));
+
         self.apps.rcu(|current| {
             let mut next = current.as_ref().clone();
-            next.insert(app.deployment_id.clone(), Arc::new(AppEntry::from(&app)));
+            next.insert(app.deployment_id.clone(), app_entry.clone());
             Arc::new(next)
         });
 
@@ -121,14 +115,8 @@ impl ProxyRegistry {
                         "failed to save/update certificates"
                     )
                 });
-
-            let route_entry = RouteEntry {
-                app_id: app.app_id.clone(),
-                deployment_id: app.deployment_id.clone(),
-                container_id: app.container_id.clone(),
-                payload: routing.to_owned(),
-            };
-            self.domain_registry.rebuild_on_insert(route_entry)?;
+            self.domain_registry
+                .rebuild_on_insert(app_entry, routing.to_owned())?;
         }
 
         Ok(())
@@ -409,16 +397,16 @@ impl DomainRouteTable {
         })
     }
 
-    fn rebuild_on_insert(&self, entry: &RouteEntry) -> Result<Self> {
+    fn rebuild_on_insert(&self, entry: Arc<AppEntry>, routing: &AppRoutingPayload) -> Result<Self> {
         let mut table = self.clone();
 
-        let route_target = entry.payload.config.clone().build_target()?;
+        let route_target = routing.config.clone().build_target()?;
 
         let path_route = PathRoute {
             props: RouteProps {
                 app_id: entry.app_id.clone(),
                 deployment_id: entry.deployment_id.clone(),
-                path_prefix: entry.payload.path_prefix.clone(),
+                path_prefix: routing.path_prefix.clone(),
             },
             target: Arc::new(route_target),
         };
@@ -456,11 +444,15 @@ impl DomainRegistry {
         Self(ArcSwap::from_pointee(HashMap::new()))
     }
 
-    fn rebuild_on_insert(&self, route_entry: RouteEntry) -> Result<()> {
-        let domain = route_entry.payload.domain.clone();
+    fn rebuild_on_insert(
+        &self,
+        app_entry: Arc<AppEntry>,
+        routing: AppRoutingPayload,
+    ) -> Result<()> {
+        let domain = routing.domain.clone();
         let current = self.0.load();
         let table = current.get(&domain).cloned().unwrap_or_default();
-        let rebuilt = Arc::new(table.rebuild_on_insert(&route_entry)?);
+        let rebuilt = Arc::new(table.rebuild_on_insert(app_entry, &routing)?);
 
         self.0.rcu(|current| {
             let mut next = (**current).clone();
