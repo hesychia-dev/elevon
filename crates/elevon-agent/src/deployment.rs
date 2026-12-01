@@ -39,7 +39,7 @@ use crate::{
         state::SharedApiState,
         stream::{StreamSender, emit},
     },
-    proxy::types::{AgentEvent, DeployAppData, DrainAppData},
+    proxy::types::{AgentEvent, DeployAppData},
     socket::Socket,
 };
 
@@ -405,22 +405,9 @@ async fn drain_previous(
         )
         .await;
 
-        let drain_data = DrainAppData {
-            deployment_id: previous.id.to_string(),
-            container_id: previous.container_id.clone(),
-            domain: previous
-                .routing
-                .as_ref()
-                .map(|routing| routing.domain.clone()),
-            port: previous
-                .routing
-                .as_ref()
-                .and_then(|routing| routing.config.port()),
-        };
-
         service
             .proxy_socket
-            .send(AgentEvent::DrainApp(drain_data))
+            .send(AgentEvent::DrainApp(previous.id.to_string()))
             .await
             .context(
                 "New deployment is active, but failed to request draining the previous deployment",
@@ -614,11 +601,11 @@ pub async fn drain_app(
     state: &SharedApiState,
     db: &mut toasty::Db,
     deployment: &mut Deployment,
-    app_data: DrainAppData,
+    deployment_id: String,
 ) -> Result<()> {
     state
         .proxy_socket
-        .send(AgentEvent::DrainApp(app_data))
+        .send(AgentEvent::DrainApp(deployment_id))
         .await?;
 
     deployment

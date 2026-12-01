@@ -15,7 +15,7 @@ use crate::api::db::models::DeploymentStatus;
 #[serde(tag = "event", content = "data")]
 pub enum AgentEvent {
     UpsertRoute(DeployAppData),
-    DrainApp(DrainAppData),
+    DrainApp(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -25,14 +25,6 @@ pub struct DeployAppData {
     pub status: DeploymentStatus,
     pub container_id: Option<String>,
     pub routing: Option<AppRoutingPayload>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct DrainAppData {
-    pub deployment_id: String,
-    pub container_id: Option<String>,
-    pub domain: Option<String>,
-    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -32,6 +32,25 @@ pub struct AgentRouting {
 }
 
 #[derive(Debug, Clone)]
+struct AppEntry {
+    app_id: String,
+    status: DeploymentStatus,
+    container_id: Option<String>,
+    routing: Option<AppRoutingPayload>,
+}
+
+impl From<&DeployAppData> for AppEntry {
+    fn from(value: &DeployAppData) -> Self {
+        Self {
+            app_id: value.app_id.clone(),
+            status: value.status.clone(),
+            container_id: value.container_id.clone(),
+            routing: value.routing.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct RouteEntry {
     app_id: String,
     deployment_id: String,
@@ -39,20 +58,9 @@ struct RouteEntry {
     payload: AppRoutingPayload,
 }
 
-impl RouteEntry {
-    fn from_deploy_data(value: &DeployAppData, routing: &AppRoutingPayload) -> Self {
-        Self {
-            app_id: value.app_id.clone(),
-            deployment_id: value.deployment_id.clone(),
-            container_id: value.container_id.clone(),
-            payload: routing.clone(),
-        }
-    }
-}
-
 pub struct ProxyRegistry {
     agent: AgentRouting,
-    routes: ArcSwap<HashMap<String, Vec<RouteEntry>>>,
+    apps: ArcSwap<HashMap<String, Arc<AppEntry>>>,
     domain_registry: DomainRegistry,
     pub dynamic_cert: Arc<DynamicCert>,
 }
@@ -69,58 +77,92 @@ impl ProxyRegistry {
 
         Self {
             agent: agent_routing,
-            routes: ArcSwap::from_pointee(HashMap::new()),
+            apps: ArcSwap::from_pointee(HashMap::new()),
             domain_registry: DomainRegistry::new(),
             dynamic_cert: Arc::new(dynamic_cert),
         }
     }
 
-    pub fn upsert(&self, route: DeployAppData) -> Result<()> {
-        let routing = self.check_deployment(&route)?;
+    pub fn upsert(&self, app: DeployAppData) -> Result<()> {
+        let routing = self.check_deployment(&app)?;
 
-        self.routes.rcu(|current| {
+        self.apps.rcu(|current| {
             let mut next = current.as_ref().clone();
-            let backends = next.entry(routing.domain.clone()).or_default();
+            next.insert(app.deployment_id.clone(), Arc::new(AppEntry::from(&app)));
+            Arc::new(next)
+        });
 
+        if let Some(routing) = routing {
             self.dynamic_cert
-                .add_cert(&route.app_id, &route.deployment_id, routing.domain.clone())
+                .add_cert(&app.app_id, &app.deployment_id, routing.domain.clone())
                 .unwrap_or_else(|err| {
                     tracing::error!(
                         domain = %routing.domain,
-                        status = ?route.status,
+                        status = ?app.status,
                         error = %err,
                         "failed to save/update certificates"
                     )
                 });
 
-            let new_route_entry = RouteEntry::from_deploy_data(&route, routing);
-
-            if let Some(existing) = backends
-                .iter_mut()
-                .find(|a| a.deployment_id == route.deployment_id)
-            {
-                *existing = new_route_entry;
-            } else {
-                backends.push(new_route_entry);
-            }
-
-            next
-        });
-
-        let routes = self.routes.load();
-        let entries = routes
-            .get(&routing.domain)
-            .map(|table| table.clone())
-            .unwrap_or_default();
-
-        self.domain_registry.rebuild(&routing.domain, &entries)?;
+            let route_entry = RouteEntry {
+                app_id: app.app_id.clone(),
+                deployment_id: app.deployment_id.clone(),
+                container_id: app.container_id.clone(),
+                payload: routing.to_owned(),
+            };
+            self.domain_registry.rebuild_on_insert(route_entry)?;
+        }
 
         Ok(())
     }
 
-    fn check_deployment<'a>(&self, route: &'a DeployAppData) -> Result<&'a AppRoutingPayload> {
-        let Some(routing) = route.routing.as_ref() else {
-            bail!("Refusing deploying application without routing config");
+    pub fn drain(&self, deployment_id: String) -> Result<()> {
+        let mut domain: Option<String> = None;
+
+        self.apps.rcu(|current| {
+            let Some(existing) = current.get(&deployment_id) else {
+                // Key disappeared between outer check and RCU closure
+                return current.clone();
+            };
+
+            if existing.status == DeploymentStatus::Drained {
+                return current.clone();
+            }
+
+            if let Some(routing) = existing.routing.as_ref() {
+                domain = Some(routing.domain.clone());
+            }
+
+            let mut next = current.as_ref().clone();
+            next.insert(
+                deployment_id.to_owned(),
+                Arc::new(AppEntry {
+                    status: DeploymentStatus::Drained,
+                    ..existing.as_ref().clone()
+                }),
+            );
+            Arc::new(next)
+        });
+
+        if let Some(domain) = domain {
+            self.domain_registry
+                .rebuild_on_drain(domain, deployment_id)?;
+        }
+
+        Ok(())
+    }
+
+    fn agent_http_peer(&self) -> Box<HttpPeer> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.agent.port));
+        Box::new(HttpPeer::new(addr, false, String::new()))
+    }
+
+    fn check_deployment<'a>(
+        &self,
+        app: &'a DeployAppData,
+    ) -> Result<Option<&'a AppRoutingPayload>> {
+        let Some(routing) = app.routing.as_ref() else {
+            return Ok(None);
         };
 
         if routing.domain == self.agent.domain {
@@ -130,21 +172,16 @@ impl ProxyRegistry {
             );
         }
 
-        if route.status != DeploymentStatus::Active {
+        if app.status != DeploymentStatus::Active {
             tracing::debug!(
                 domain = %routing.domain,
-                status = ?route.status,
+                status = ?app.status,
                 "skipping inactive application route"
             );
             bail!("Refusing inactive application route");
         }
 
-        Ok(routing)
-    }
-
-    fn agent_http_peer(&self) -> Box<HttpPeer> {
-        let addr = SocketAddr::from(([127, 0, 0, 1], self.agent.port));
-        Box::new(HttpPeer::new(addr, false, String::new()))
+        Ok(Some(routing))
     }
 }
 
@@ -306,31 +343,43 @@ impl DomainRouteTable {
         })
     }
 
-    fn rebuild(entries: &[RouteEntry]) -> Result<Self> {
-        let mut new_domain_table: Vec<PathRoute> = Vec::new();
+    fn rebuild_on_insert(&self, entry: &RouteEntry) -> Result<Self> {
+        let mut table = self.clone();
 
-        for entry in entries {
-            let route_target = entry.payload.config.clone().build_target()?;
+        let route_target = entry.payload.config.clone().build_target()?;
 
-            let path_route = PathRoute {
-                props: RouteProps {
-                    app_id: entry.app_id.clone(),
-                    deployment_id: entry.deployment_id.clone(),
-                    path_prefix: entry.payload.path_prefix.clone(),
-                },
-                target: Arc::new(route_target),
-            };
+        let path_route = PathRoute {
+            props: RouteProps {
+                app_id: entry.app_id.clone(),
+                deployment_id: entry.deployment_id.clone(),
+                path_prefix: entry.payload.path_prefix.clone(),
+            },
+            target: Arc::new(route_target),
+        };
 
-            new_domain_table.push(path_route)
+        if let Some(exists) = table.0.iter_mut().find(|r| r.props.app_id == entry.app_id) {
+            *exists = path_route;
+        } else {
+            table.0.push(path_route);
         }
 
-        new_domain_table.sort_by(|a, b| {
+        table.sort();
+
+        Ok(table)
+    }
+
+    fn rebuild_on_drain(&self, deployment_id: &str) -> Result<Self> {
+        let mut table = self.clone();
+        table.0.retain(|r| r.props.deployment_id != deployment_id);
+        Ok(table)
+    }
+
+    fn sort(&mut self) {
+        self.0.sort_by(|a, b| {
             let b_len = b.props.path_prefix.as_deref().unwrap_or_default().len();
             let a_len = a.props.path_prefix.as_deref().unwrap_or_default().len();
             b_len.cmp(&a_len)
         });
-
-        Ok(Self(new_domain_table))
     }
 }
 
@@ -347,26 +396,48 @@ impl DomainRegistry {
         }
     }
 
-    fn rebuild(&self, domain: &str, entries: &[RouteEntry]) -> Result<()> {
-        let new_table = Arc::new(DomainRouteTable::rebuild(entries)?);
+    fn rebuild_on_insert(&self, route_entry: RouteEntry) -> Result<()> {
+        let domain = route_entry.payload.domain.clone();
+        let current = self.table.load();
+        let table = current.get(&domain).cloned().unwrap_or_default();
+        let rebuilt = Arc::new(table.rebuild_on_insert(&route_entry)?);
 
         self.table.rcu(|current| {
             let mut next = (**current).clone();
-            next.insert(domain.to_owned(), new_table.clone());
-            Arc::new(next)
+            next.insert(domain.clone(), rebuilt.clone());
+            next
         });
 
         self.runtime_map.rcu(|current| {
             let mut next = (**current).clone();
+            next.insert(
+                route_entry.deployment_id.clone(),
+                Arc::new(BackendRuntime::default()),
+            );
+            next
+        });
 
-            for entry in entries {
-                let backend = next.get(&entry.deployment_id);
-                if backend.is_none() {
-                    next.insert(
-                        entry.deployment_id.clone(),
-                        Arc::new(BackendRuntime::default()),
-                    );
-                }
+        Ok(())
+    }
+
+    fn rebuild_on_drain(&self, domain: String, deployment_id: String) -> Result<()> {
+        let current = self.table.load();
+        let Some(table) = current.get(&domain).cloned() else {
+            return Ok(());
+        };
+        let rebuilt = Arc::new(table.rebuild_on_drain(&deployment_id)?);
+
+        self.table.rcu(|current| {
+            let mut next = (**current).clone();
+            next.insert(domain.clone(), rebuilt.clone());
+            next
+        });
+
+        self.runtime_map.rcu(|current| {
+            let mut next = current.as_ref().clone();
+
+            if let Some(runtime) = next.get_mut(&deployment_id) {
+                Arc::make_mut(runtime).mark_as_draining();
             }
 
             next

@@ -134,10 +134,6 @@ impl ApiState {
                 continue;
             }
 
-            if deployment.routing.is_none() {
-                continue;
-            }
-
             let route_config = DeployAppData {
                 app_id: app.id.to_string(),
                 deployment_id: deployment.id.to_string(),
