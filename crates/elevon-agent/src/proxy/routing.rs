@@ -1,4 +1,4 @@
-mod drain;
+pub mod drain;
 mod helpers;
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
@@ -60,7 +60,9 @@ struct RouteEntry {
 
 pub struct ProxyRegistry {
     agent: AgentRouting,
+    docker: Arc<bollard::Docker>,
     apps: ArcSwap<HashMap<String, Arc<AppEntry>>>,
+    runtime: ArcSwap<HashMap<String, Arc<BackendRuntime>>>,
     domain_registry: DomainRegistry,
     pub dynamic_cert: Arc<DynamicCert>,
 }
@@ -77,7 +79,9 @@ impl ProxyRegistry {
 
         Self {
             agent: agent_routing,
+            docker: Arc::new(bollard::Docker::connect_with_defaults().unwrap()),
             apps: ArcSwap::from_pointee(HashMap::new()),
+            runtime: ArcSwap::from_pointee(HashMap::new()),
             domain_registry: DomainRegistry::new(),
             dynamic_cert: Arc::new(dynamic_cert),
         }
@@ -91,6 +95,20 @@ impl ProxyRegistry {
             next.insert(app.deployment_id.clone(), Arc::new(AppEntry::from(&app)));
             Arc::new(next)
         });
+
+        if let Some(container_id) = app.container_id.as_ref() {
+            self.runtime.rcu(|current| {
+                let mut next = current.as_ref().clone();
+                next.insert(
+                    app.deployment_id.clone(),
+                    Arc::new(BackendRuntime {
+                        container_id: container_id.to_owned(),
+                        ..Default::default()
+                    }),
+                );
+                next
+            });
+        }
 
         if let Some(routing) = routing {
             self.dynamic_cert
@@ -146,10 +164,58 @@ impl ProxyRegistry {
 
         if let Some(domain) = domain {
             self.domain_registry
-                .rebuild_on_drain(domain, deployment_id)?;
+                .rebuild_on_drain(domain, &deployment_id)?;
+
+            self.runtime.rcu(|current| {
+                let mut next = current.as_ref().clone();
+
+                if let Some(runtime) = next.get_mut(&deployment_id) {
+                    Arc::make_mut(runtime).mark_as_draining();
+                }
+
+                next
+            });
         }
 
         Ok(())
+    }
+
+    pub fn ready_to_terminate_apps(
+        &self,
+        grace_period: std::time::Duration,
+    ) -> Vec<(String, Arc<BackendRuntime>)> {
+        let guard = self.runtime.load();
+        guard
+            .iter()
+            .filter_map(|(deployment_id, runtime)| {
+                let Some(drained_started_at) = runtime.drain_started_at else {
+                    return None;
+                };
+
+                let past_grace = drained_started_at.elapsed() >= grace_period;
+
+                if runtime.get_inflight_count() == 0 || past_grace {
+                    return Some((deployment_id.to_owned(), runtime.clone()));
+                }
+
+                None
+            })
+            .collect()
+    }
+
+    pub fn remove_runtime(&self, deployment_id: &str) {
+        self.runtime.rcu(|current| {
+            if !current.contains_key(deployment_id) {
+                return Arc::clone(current);
+            }
+            let mut next = current.as_ref().clone();
+            next.remove(deployment_id);
+            Arc::new(next)
+        });
+    }
+
+    fn get_runtime(&self, deployment_id: &str) -> Option<Arc<BackendRuntime>> {
+        self.runtime.load().get(deployment_id).cloned()
     }
 
     fn agent_http_peer(&self) -> Box<HttpPeer> {
@@ -383,63 +449,38 @@ impl DomainRouteTable {
     }
 }
 
-struct DomainRegistry {
-    table: ArcSwap<HashMap<String, Arc<DomainRouteTable>>>,
-    runtime_map: ArcSwap<HashMap<String, Arc<BackendRuntime>>>,
-}
+struct DomainRegistry(ArcSwap<HashMap<String, Arc<DomainRouteTable>>>);
 
 impl DomainRegistry {
     fn new() -> Self {
-        Self {
-            table: ArcSwap::from_pointee(HashMap::new()),
-            runtime_map: ArcSwap::from_pointee(HashMap::new()),
-        }
+        Self(ArcSwap::from_pointee(HashMap::new()))
     }
 
     fn rebuild_on_insert(&self, route_entry: RouteEntry) -> Result<()> {
         let domain = route_entry.payload.domain.clone();
-        let current = self.table.load();
+        let current = self.0.load();
         let table = current.get(&domain).cloned().unwrap_or_default();
         let rebuilt = Arc::new(table.rebuild_on_insert(&route_entry)?);
 
-        self.table.rcu(|current| {
+        self.0.rcu(|current| {
             let mut next = (**current).clone();
             next.insert(domain.clone(), rebuilt.clone());
-            next
-        });
-
-        self.runtime_map.rcu(|current| {
-            let mut next = (**current).clone();
-            next.insert(
-                route_entry.deployment_id.clone(),
-                Arc::new(BackendRuntime::default()),
-            );
             next
         });
 
         Ok(())
     }
 
-    fn rebuild_on_drain(&self, domain: String, deployment_id: String) -> Result<()> {
-        let current = self.table.load();
+    fn rebuild_on_drain(&self, domain: String, deployment_id: &str) -> Result<()> {
+        let current = self.0.load();
         let Some(table) = current.get(&domain).cloned() else {
             return Ok(());
         };
-        let rebuilt = Arc::new(table.rebuild_on_drain(&deployment_id)?);
+        let rebuilt = Arc::new(table.rebuild_on_drain(deployment_id)?);
 
-        self.table.rcu(|current| {
+        self.0.rcu(|current| {
             let mut next = (**current).clone();
             next.insert(domain.clone(), rebuilt.clone());
-            next
-        });
-
-        self.runtime_map.rcu(|current| {
-            let mut next = current.as_ref().clone();
-
-            if let Some(runtime) = next.get_mut(&deployment_id) {
-                Arc::make_mut(runtime).mark_as_draining();
-            }
-
             next
         });
 
@@ -447,16 +488,12 @@ impl DomainRegistry {
     }
 
     fn find_path_route(&self, domain: &str, request_path: &str) -> Option<PathRoute> {
-        let registry = self.table.load();
+        let registry = self.0.load();
         let table = registry.get(domain)?;
 
         let path_route = table.clone().match_path(request_path)?.clone();
 
         Some(path_route)
-    }
-
-    fn get_runtime(&self, deployment_id: &str) -> Option<Arc<BackendRuntime>> {
-        self.runtime_map.load().get(deployment_id).cloned()
     }
 }
 
@@ -527,7 +564,6 @@ impl ProxyHttp for ProxyService {
 
         let backend = self
             .0
-            .domain_registry
             .get_runtime(&path_route.props.deployment_id)
             .ok_or_else(|| error_response("server runtime not found", 500))?;
 

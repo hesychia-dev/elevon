@@ -29,11 +29,16 @@ pub struct DeployAppData {
 
 #[derive(Debug, Clone, Default)]
 pub struct BackendRuntime {
+    pub container_id: String,
     pub inflight: Arc<AtomicUsize>,
     pub drain_started_at: Option<Instant>,
 }
 
 impl BackendRuntime {
+    pub fn get_inflight_count(&self) -> usize {
+        self.inflight.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn increase_count(&self) {
         self.inflight.fetch_add(1, Ordering::Relaxed);
     }

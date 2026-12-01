@@ -17,7 +17,12 @@ use pingora::{
 
 use crate::{
     env::ElevonEnv,
-    proxy::{routing::ProxyService, socket::SocketService, state::ProxyState, tls::SharedTlsCert},
+    proxy::{
+        routing::{ProxyService, drain::DrainJanitorService},
+        socket::SocketService,
+        state::ProxyState,
+        tls::SharedTlsCert,
+    },
 };
 
 // pub struct LbHealthCheck {
@@ -158,13 +163,11 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     //             state: proxy_state.clone(),
     //         },
     //     );
-    //
-    //     let drain_janitor = background_service(
-    //         "drain janitor",
-    //         DrainJanitor {
-    //             state: proxy_state.clone(),
-    //         },
-    //     );
+
+    let drain_janitor = background_service(
+        "drain janitor",
+        DrainJanitorService(proxy_state.registry.clone()),
+    );
 
     let cloned_state = proxy_state.clone();
     std::thread::spawn(move || {
@@ -186,7 +189,7 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     server.add_service(lb);
     server.add_service(control);
     // server.add_service(lb_health_check);
-    // server.add_service(drain_janitor);
+    server.add_service(drain_janitor);
     server.run(RunArgs::default());
 
     Ok(())
