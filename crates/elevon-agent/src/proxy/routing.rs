@@ -153,17 +153,17 @@ impl ProxyRegistry {
         if let Some(domain) = domain {
             self.domain_registry
                 .rebuild_on_drain(domain, &deployment_id)?;
-
-            self.runtime.rcu(|current| {
-                let mut next = current.as_ref().clone();
-
-                if let Some(runtime) = next.get_mut(&deployment_id) {
-                    Arc::make_mut(runtime).mark_as_draining();
-                }
-
-                next
-            });
         }
+
+        self.runtime.rcu(|current| {
+            let mut next = current.as_ref().clone();
+
+            if let Some(runtime) = next.get_mut(&deployment_id) {
+                Arc::make_mut(runtime).mark_as_draining();
+            }
+
+            next
+        });
 
         Ok(())
     }
@@ -191,7 +191,7 @@ impl ProxyRegistry {
             .collect()
     }
 
-    pub fn remove_runtime(&self, deployment_id: &str) {
+    pub fn remove_drained_app(&self, deployment_id: &str) {
         self.runtime.rcu(|current| {
             if !current.contains_key(deployment_id) {
                 return Arc::clone(current);
@@ -199,6 +199,12 @@ impl ProxyRegistry {
             let mut next = current.as_ref().clone();
             next.remove(deployment_id);
             Arc::new(next)
+        });
+
+        self.apps.rcu(|current| {
+            let mut next = current.as_ref().clone();
+            next.retain(|_k, app_entry| app_entry.deployment_id != deployment_id);
+            next
         });
     }
 
@@ -559,6 +565,11 @@ impl ProxyHttp for ProxyService {
             .get_runtime(&path_route.props.deployment_id)
             .ok_or_else(|| error_response("server runtime not found", 500))?;
 
+        // TODO: There is an edege case. OS preempting the thread
+        // A scenario where OS preempts a thread which already matched a route in memory,
+        // that would pause the request. So the inflight count won't be increased.
+        // At the same time that app is marked to be drained. Janitor sees the 0 count and drains it instantly.
+        // When OS resumes the thread, the request is also resumed but the container is already stopped.
         backend.increase_count();
         ctx.backend_runtime = Some(backend);
 

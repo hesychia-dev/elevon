@@ -31,11 +31,14 @@ impl BackgroundService for DrainJanitorService {
                                 continue;
                             }
 
-                            let _ = self.0.docker
+                            if let Err(err) =  self.0.docker
                                 .remove_container(&runtime.container_id, None)
-                                .await;
+                                .await {
+                                    tracing::warn!(container_d = %runtime.container_id, %err, "failed to remove container");
+                                    continue
+                                }
 
-                            self.0.remove_runtime(&deployment_id);
+                            self.0.remove_drained_app(&deployment_id);
                             tracing::info!(%deployment_id, "drained deployment terminated");
                         }
                     }

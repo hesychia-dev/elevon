@@ -97,11 +97,15 @@ impl ApiState {
     pub async fn get_running_route_containers(&self) -> Result<Vec<DeployAppData>> {
         let mut db = self.db.get();
 
-        let deployments =
-            Deployment::filter(Deployment::fields().status().eq(DeploymentStatus::Active))
-                .include(Deployment::fields().app())
-                .exec(&mut db)
-                .await?;
+        let deployments = Deployment::filter(
+            Deployment::fields()
+                .status()
+                .eq(DeploymentStatus::Active)
+                .or(Deployment::fields().status().eq(DeploymentStatus::Drained)),
+        )
+        .include(Deployment::fields().app())
+        .exec(&mut db)
+        .await?;
 
         let mut routes: Vec<DeployAppData> = Vec::new();
 
@@ -114,7 +118,7 @@ impl ApiState {
                 .as_ref()
                 .is_some_and(|r| matches!(r.config, DeploymentRoutingConfig::StaticRouting(_)));
 
-            let deployment_status = match (container_id, is_static_deployment) {
+            let mut container_status = match (container_id, is_static_deployment) {
                 (Some(container_id), false) => {
                     check_container_state(&self.docker, container_id, false).await
                 }
@@ -122,10 +126,13 @@ impl ApiState {
                 _ => DeploymentStatus::Failed,
             };
 
-            if deployment_status != DeploymentStatus::Active {
+            let is_drained_but_running = deployment.status == DeploymentStatus::Drained
+                && container_status == DeploymentStatus::Active;
+
+            if !is_drained_but_running {
                 deployment
                     .update()
-                    .status(deployment_status)
+                    .status(container_status)
                     .exec(&mut db)
                     .await?;
 
@@ -134,10 +141,14 @@ impl ApiState {
                 continue;
             }
 
+            if is_drained_but_running {
+                container_status = DeploymentStatus::Drained;
+            }
+
             let route_config = DeployAppData {
                 app_id: app.id.to_string(),
                 deployment_id: deployment.id.to_string(),
-                status: deployment_status,
+                status: container_status,
                 container_id: deployment.container_id.clone(),
                 routing: deployment.routing.as_ref().map(AppRoutingPayload::from),
             };
