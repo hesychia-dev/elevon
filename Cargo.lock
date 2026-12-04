@@ -1351,7 +1351,6 @@ dependencies = [
  "strum 0.28.0",
  "strum_macros 0.28.0",
  "tracing",
- "tracing-indicatif",
 ]
 
 [[package]]
@@ -1386,7 +1385,6 @@ name = "elevon-fs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "arc-swap",
  "dotenvy",
  "elevon-contracts",
  "flate2",
