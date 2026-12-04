@@ -225,10 +225,6 @@ async fn deploy(
         bail!("Web must have routing configuration");
     }
 
-    if app_config.routing.is_none() {
-        bail!("A web container requires a valid container port");
-    }
-
     let action_state = ActionState {
         docker: service.docker.clone(),
         tx,
@@ -519,11 +515,9 @@ async fn activate_deployment(
             .await?;
     }
 
-    if app_config.role == AppRole::Web {
-        send_upsert_route(service, action_state, deployment)
-            .await
-            .context("Failed to send upsert route request")?;
-    }
+    send_upsert_route(service, action_state, deployment)
+        .await
+        .context("Failed to send upsert route request")?;
 
     Ok(())
 }
@@ -569,6 +563,7 @@ async fn prepare_app_files(
     Ok(())
 }
 
+// TODO: Rename this function since tis not only a route it upserts
 async fn send_upsert_route(
     service: &DeploymentService,
     action_state: &ActionState<'_>,

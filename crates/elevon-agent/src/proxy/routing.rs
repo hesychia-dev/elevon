@@ -548,6 +548,10 @@ impl ProxyHttp for ProxyService {
     ) -> pingora::Result<bool, Box<pingora::Error>> {
         let (domain, path) = extract_domain_and_path(session)?;
 
+        if domain == self.0.agent.domain {
+            return Ok(false);
+        }
+
         let Some(path_route) = self.0.domain_registry.find_path_route(&domain, &path) else {
             session.shutdown().await;
             return Ok(true);

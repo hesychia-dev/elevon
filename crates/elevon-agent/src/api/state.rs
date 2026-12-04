@@ -126,10 +126,7 @@ impl ApiState {
                 _ => DeploymentStatus::Failed,
             };
 
-            let is_drained_but_running = deployment.status == DeploymentStatus::Drained
-                && container_status == DeploymentStatus::Active;
-
-            if !is_drained_but_running {
+            if container_status != DeploymentStatus::Active {
                 deployment
                     .update()
                     .status(container_status)
@@ -141,7 +138,9 @@ impl ApiState {
                 continue;
             }
 
-            if is_drained_but_running {
+            if deployment.status == DeploymentStatus::Drained
+                && container_status == DeploymentStatus::Active
+            {
                 container_status = DeploymentStatus::Drained;
             }
 

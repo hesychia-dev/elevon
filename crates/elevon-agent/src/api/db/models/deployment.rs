@@ -147,6 +147,8 @@ pub struct DeploymentRouting {
     pub config: DeploymentRoutingConfig,
 }
 
+impl DeploymentRouting
+
 impl From<&AppRoutingPayload> for DeploymentRouting {
     fn from(value: &AppRoutingPayload) -> Self {
         Self {
@@ -162,7 +164,7 @@ impl From<&DeploymentRouting> for AppRoutingPayload {
         Self {
             domain: value.domain.clone(),
             path_prefix: value.path_prefix.clone(),
-            config: value.config.clone().into(),
+            config: value.config.clone().for_proxy(),
             tls: None,
         }
     }
@@ -191,11 +193,11 @@ impl From<StaticRoutingConfig> for DeploymentStaticRouting {
     }
 }
 
-impl From<DeploymentStaticRouting> for StaticRoutingConfig {
-    fn from(value: DeploymentStaticRouting) -> Self {
+impl From<&DeploymentStaticRouting> for StaticRoutingConfig {
+    fn from(value: &DeploymentStaticRouting) -> Self {
         Self {
             directory: value.directory.clone(),
-            index: value.index,
+            index: value.index.clone(),
         }
     }
 }
@@ -204,6 +206,30 @@ impl From<DeploymentStaticRouting> for StaticRoutingConfig {
 pub enum DeploymentRoutingConfig {
     ServerRouting(DeploymentServerRouting),
     StaticRouting(DeploymentStaticRouting),
+}
+
+impl DeploymentRoutingConfig {
+    fn for_proxy(&self) -> AppRoutingConfigPayload {
+        match self {
+            DeploymentRoutingConfig::ServerRouting(server_routing) => {
+                AppRoutingConfigPayload::Server(server_routing.exposed_port)
+            }
+            DeploymentRoutingConfig::StaticRouting(static_config) => {
+                AppRoutingConfigPayload::Static(static_config.into())
+            }
+        }
+    }
+
+    fn for_runtime(&self) -> AppRoutingConfigPayload {
+        match self {
+            DeploymentRoutingConfig::ServerRouting(server_routing) => {
+                AppRoutingConfigPayload::Server(server_routing.internal_port)
+            }
+            DeploymentRoutingConfig::StaticRouting(static_config) => {
+                AppRoutingConfigPayload::Static(static_config.into())
+            }
+        }
+    }
 }
 
 impl AppRoutingConfigTrait for DeploymentRoutingConfig {
@@ -233,19 +259,6 @@ impl From<AppRoutingConfigPayload> for DeploymentRoutingConfig {
             }),
             AppRoutingConfigPayload::Static(static_config) => {
                 Self::StaticRouting(static_config.into())
-            }
-        }
-    }
-}
-
-impl From<DeploymentRoutingConfig> for AppRoutingConfigPayload {
-    fn from(value: DeploymentRoutingConfig) -> Self {
-        match value {
-            DeploymentRoutingConfig::ServerRouting(server_routing) => {
-                Self::Server(server_routing.exposed_port)
-            }
-            DeploymentRoutingConfig::StaticRouting(static_config) => {
-                Self::Static(static_config.into())
             }
         }
     }
