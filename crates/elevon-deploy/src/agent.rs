@@ -379,7 +379,7 @@ mod tests {
                 "$ELEVON_TEST_ROUTING_PORT".to_string(),
             ));
         let web = config.get_selected_apps(&["web".to_string()])?;
-        let payload = prepare_apps_deploy_payload(
+        let _payload = prepare_apps_deploy_payload(
             &config,
             &registry,
             web,

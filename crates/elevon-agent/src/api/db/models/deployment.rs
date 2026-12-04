@@ -147,7 +147,8 @@ pub struct DeploymentRouting {
     pub config: DeploymentRoutingConfig,
 }
 
-impl DeploymentRouting
+// TODO FIX: Some of DeploymentRouting froms are using internal ports
+// instead of external and other way around
 
 impl From<&AppRoutingPayload> for DeploymentRouting {
     fn from(value: &AppRoutingPayload) -> Self {
