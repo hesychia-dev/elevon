@@ -1,10 +1,12 @@
 use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
-use elevon_contracts::deploy::config::AppRoutingPayload;
+use elevon_contracts::deploy::AppRoutingPayload;
 use serde::{Deserialize, Serialize};
 
 use crate::api::db::models::DeploymentStatus;
@@ -13,7 +15,7 @@ use crate::api::db::models::DeploymentStatus;
 #[serde(tag = "event", content = "data")]
 pub enum AgentEvent {
     UpsertRoute(DeployAppData),
-    DrainApp(DrainAppData),
+    DrainApp(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -25,31 +27,27 @@ pub struct DeployAppData {
     pub routing: Option<AppRoutingPayload>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct DrainAppData {
-    pub deployment_id: String,
-    pub container_id: Option<String>,
-    pub domain: Option<String>,
-    pub port: Option<u16>,
-}
-
-#[derive(Debug, Default)]
-pub struct RouteBackendRuntime {
-    pub port: u16,
+#[derive(Debug, Clone, Default)]
+pub struct BackendRuntime {
+    pub container_id: String,
     pub inflight: Arc<AtomicUsize>,
     pub drain_started_at: Option<Instant>,
 }
 
-#[derive(Debug, Default)]
-pub struct BackendRuntime {
-    pub deployment_id: String,
-    pub container_id: Option<String>,
-    pub status: DeploymentStatus,
-    pub route: Option<RouteBackendRuntime>,
-}
+impl BackendRuntime {
+    pub fn get_inflight_count(&self) -> usize {
+        self.inflight.load(std::sync::atomic::Ordering::Relaxed)
+    }
 
-#[derive(Debug)]
-pub struct StaticAppResponseData {
-    pub file_path: PathBuf,
-    pub mime_type: String,
+    pub fn increase_count(&self) {
+        self.inflight.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn decrease_count(&self) {
+        self.inflight.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn mark_as_draining(&mut self) {
+        self.drain_started_at = Some(Instant::now());
+    }
 }

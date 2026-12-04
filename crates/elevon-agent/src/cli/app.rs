@@ -2,7 +2,7 @@ use anyhow::Result;
 use elevon_contracts::{
     cli::app::{AppCommands, DeploymentCommands},
     cli_verify_action_with_items,
-    deploy::{AppStopPayload, log_stream_events},
+    deploy::{AppRoutingConfigTrait, AppStopPayload, log_stream_events},
 };
 
 use crate::{
@@ -13,7 +13,6 @@ use crate::{
     },
     cli::CliCommand,
     deployment::drain_app,
-    proxy::types::DrainAppData,
     socket::UnixClient,
 };
 
@@ -120,16 +119,18 @@ pub async fn handle_app_stop(
             continue;
         }
 
-        let app_port = active_deployment.routing.as_ref().and_then(|r| r.port);
+        let app_port = active_deployment
+            .routing
+            .as_ref()
+            .and_then(|r| r.config.port());
 
-        let app_data = DrainAppData {
-            deployment_id: active_deployment.id.to_string(),
-            container_id: active_deployment.container_id.clone(),
-            domain: active_deployment.routing.as_ref().map(|r| r.domain.clone()),
-            port: app_port,
-        };
-
-        drain_app(&state, &mut db, active_deployment, app_data).await?;
+        drain_app(
+            &state,
+            &mut db,
+            active_deployment,
+            active_deployment.id.to_string(),
+        )
+        .await?;
 
         let log_msg = match app_port {
             Some(_) => format!(
