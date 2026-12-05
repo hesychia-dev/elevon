@@ -38,6 +38,7 @@ impl BackgroundService for DrainJanitorService {
                                     continue
                                 }
 
+                            // TODO: Send a request to api so a successful drain removes container_id from the deployment
                             self.0.remove_drained_app(&deployment_id);
                             tracing::info!(%deployment_id, "drained deployment terminated");
                         }

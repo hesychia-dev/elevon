@@ -24,6 +24,7 @@ use crate::{
 pub fn router() -> Router<SharedApiState> {
     let local_router = Router::new()
         .route("/containers", get(local_containers))
+        .route("/drain", post(local_drain_app))
         .route_layer(middleware::from_fn(require_unix_socket));
 
     Router::new()
@@ -77,4 +78,8 @@ async fn local_containers(
 ) -> Result<AppJson<Vec<DeployAppData>>, AppError> {
     let result = state.get_running_route_containers().await?;
     Ok(AppJson(result))
+}
+
+async fn local_drain_app(State(state): State<SharedApiState>) -> Result<(), AppError> {
+    Ok(())
 }
