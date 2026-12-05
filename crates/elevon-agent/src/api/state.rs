@@ -100,7 +100,11 @@ impl ApiState {
             Deployment::fields()
                 .status()
                 .eq(DeploymentStatus::Active)
-                .or(Deployment::fields().status().eq(DeploymentStatus::Drained)),
+                // Include interrupted drains that may still need container cleanup
+                .or(Deployment::fields()
+                    .status()
+                    .eq(DeploymentStatus::Drained)
+                    .and(Deployment::fields().container_id().is_some())),
         )
         .include(Deployment::fields().app())
         .exec(&mut db)
@@ -124,6 +128,8 @@ impl ApiState {
                 (None, true) => deployment.status.clone(),
                 _ => DeploymentStatus::Failed,
             };
+
+            // TODO: Handle interrupted drains
 
             if container_status != DeploymentStatus::Active {
                 deployment
