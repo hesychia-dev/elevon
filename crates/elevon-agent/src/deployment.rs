@@ -132,7 +132,7 @@ impl DeploymentService {
             AppRoleDb::Worker => AppRole::Worker,
         };
 
-        let routing = deployment.routing.as_ref().map(AppRoutingPayload::from);
+        let routing = deployment.routing.as_ref().map(|r| r.for_deployment());
 
         if role == AppRole::Web
             && routing
@@ -515,9 +515,9 @@ async fn activate_deployment(
             .await?;
     }
 
-    send_upsert_route(service, action_state, deployment)
+    send_upsert(service, action_state, deployment)
         .await
-        .context("Failed to send upsert route request")?;
+        .context("Failed to send upsert request")?;
 
     Ok(())
 }
@@ -564,26 +564,28 @@ async fn prepare_app_files(
 }
 
 // TODO: Rename this function since tis not only a route it upserts
-async fn send_upsert_route(
+async fn send_upsert(
     service: &DeploymentService,
     action_state: &ActionState<'_>,
     deployment: &Deployment,
 ) -> Result<()> {
-    emit(
-        action_state.tx,
-        StreamEvent::log(format!(
-            "[{}] Updating proxy routing for traffic",
-            action_state.app_name
-        )),
-    )
-    .await;
+    if deployment.routing.is_some() {
+        emit(
+            action_state.tx,
+            StreamEvent::log(format!(
+                "[{}] Updating proxy routing for traffic",
+                action_state.app_name
+            )),
+        )
+        .await;
+    }
 
     let app_data = DeployAppData {
         app_id: deployment.app_id.to_string(),
         deployment_id: deployment.id.to_string(),
         container_id: deployment.container_id.clone(),
         status: DeploymentStatus::Active,
-        routing: deployment.routing.as_ref().map(|r| r.into()),
+        routing: deployment.routing.as_ref().map(|r| r.for_proxy()),
     };
 
     service

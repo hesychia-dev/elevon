@@ -147,8 +147,25 @@ pub struct DeploymentRouting {
     pub config: DeploymentRoutingConfig,
 }
 
-// TODO FIX: Some of DeploymentRouting froms are using internal ports
-// instead of external and other way around
+impl DeploymentRouting {
+    pub fn for_proxy(&self) -> AppRoutingPayload {
+        AppRoutingPayload {
+            domain: self.domain.clone(),
+            path_prefix: self.path_prefix.clone(),
+            config: self.config.clone().for_proxy(),
+            tls: None,
+        }
+    }
+
+    pub fn for_deployment(&self) -> AppRoutingPayload {
+        AppRoutingPayload {
+            domain: self.domain.clone(),
+            path_prefix: self.path_prefix.clone(),
+            config: self.config.clone().for_deployment(),
+            tls: None,
+        }
+    }
+}
 
 impl From<&AppRoutingPayload> for DeploymentRouting {
     fn from(value: &AppRoutingPayload) -> Self {
@@ -156,17 +173,6 @@ impl From<&AppRoutingPayload> for DeploymentRouting {
             domain: value.domain.clone(),
             path_prefix: value.path_prefix.clone(),
             config: value.config.clone().into(),
-        }
-    }
-}
-
-impl From<&DeploymentRouting> for AppRoutingPayload {
-    fn from(value: &DeploymentRouting) -> Self {
-        Self {
-            domain: value.domain.clone(),
-            path_prefix: value.path_prefix.clone(),
-            config: value.config.clone().for_proxy(),
-            tls: None,
         }
     }
 }
@@ -221,7 +227,7 @@ impl DeploymentRoutingConfig {
         }
     }
 
-    fn for_runtime(&self) -> AppRoutingConfigPayload {
+    fn for_deployment(&self) -> AppRoutingConfigPayload {
         match self {
             DeploymentRoutingConfig::ServerRouting(server_routing) => {
                 AppRoutingConfigPayload::Server(server_routing.internal_port)
@@ -256,6 +262,7 @@ impl From<AppRoutingConfigPayload> for DeploymentRoutingConfig {
         match value {
             AppRoutingConfigPayload::Server(port) => Self::ServerRouting(DeploymentServerRouting {
                 internal_port: port,
+                // Setting the port to 0 is fine here since this is only used while creating a fresh deployment row.
                 exposed_port: 0,
             }),
             AppRoutingConfigPayload::Static(static_config) => {
@@ -417,39 +424,28 @@ impl From<&DeploymentHealthCheck> for AppHealthCheckConfig {
     }
 }
 
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-// #[test]
-// fn routing_keeps_container_and_host_ports_separate() {
-//     let payload = AppRoutingPayload {
-//         domain: "example.com".to_string(),
-//         port: Some(3000),
-//         ..Default::default()
-//     };
+    #[test]
+    fn routing_uses_exposed_port_for_proxy_and_internal_port_for_deployment() {
+        let routing = DeploymentRouting {
+            domain: "example.com".to_string(),
+            path_prefix: None,
+            config: DeploymentRoutingConfig::ServerRouting(DeploymentServerRouting {
+                internal_port: 3000,
+                exposed_port: 4567,
+            }),
+        };
 
-//     let mut routing = DeploymentRouting::from(&payload);
-//     assert_eq!(routing.container_port, Some(3000));
-//     assert_eq!(routing.port, None);
-
-//     routing.port = Some(3334);
-
-//     assert_eq!(routing.container_payload().port, Some(3000));
-//     assert_eq!(AppRoutingPayload::from(&routing).port, Some(3334));
-// }
-
-// #[test]
-// fn routing_does_not_guess_a_missing_container_port() {
-//     let routing = DeploymentRouting {
-//         domain: "example.com".to_string(),
-//         path_prefix: None,
-//         port: Some(3334),
-//         container_port: None,
-//         static_files: None,
-//     };
-
-//     assert_eq!(routing.container_payload().port, None);
-//     assert_eq!(AppRoutingPayload::from(&routing).port, Some(3334));
-// }
-// }
+        assert_eq!(
+            routing.for_proxy().config,
+            AppRoutingConfigPayload::Server(4567)
+        );
+        assert_eq!(
+            routing.for_deployment().config,
+            AppRoutingConfigPayload::Server(3000)
+        );
+    }
+}

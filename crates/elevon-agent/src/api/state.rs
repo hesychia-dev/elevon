@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use bollard::query_parameters::RemoveContainerOptions;
-use elevon_contracts::deploy::AppRoutingPayload;
 use elevon_fs::agent::{AgentPath, AppEnvOptions, remove_app_files};
 use tokio::sync::RwLock;
 
@@ -149,7 +148,7 @@ impl ApiState {
                 deployment_id: deployment.id.to_string(),
                 status: container_status,
                 container_id: deployment.container_id.clone(),
-                routing: deployment.routing.as_ref().map(AppRoutingPayload::from),
+                routing: deployment.routing.as_ref().map(|r| r.for_proxy()),
             };
 
             routes.push(route_config);
