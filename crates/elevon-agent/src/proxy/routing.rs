@@ -52,7 +52,6 @@ impl From<&DeployAppData> for AppEntry {
 
 pub struct ProxyRegistry {
     agent: AgentRouting,
-    docker: Arc<bollard::Docker>,
     apps: ArcSwap<HashMap<String, Arc<AppEntry>>>,
     runtime: ArcSwap<HashMap<String, Arc<BackendRuntime>>>,
     domain_registry: DomainRegistry,
@@ -71,7 +70,6 @@ impl ProxyRegistry {
 
         Self {
             agent: agent_routing,
-            docker: Arc::new(bollard::Docker::connect_with_defaults().unwrap()),
             apps: ArcSwap::from_pointee(HashMap::new()),
             runtime: ArcSwap::from_pointee(HashMap::new()),
             domain_registry: DomainRegistry::new(),
@@ -131,7 +129,7 @@ impl ProxyRegistry {
                 return current.clone();
             };
 
-            if existing.status == DeploymentStatus::Drained {
+            if existing.status == DeploymentStatus::Draining {
                 return current.clone();
             }
 
@@ -143,7 +141,7 @@ impl ProxyRegistry {
             next.insert(
                 deployment_id.to_owned(),
                 Arc::new(AppEntry {
-                    status: DeploymentStatus::Drained,
+                    status: DeploymentStatus::Draining,
                     ..existing.as_ref().clone()
                 }),
             );
@@ -168,10 +166,7 @@ impl ProxyRegistry {
         Ok(())
     }
 
-    pub fn ready_to_terminate_apps(
-        &self,
-        grace_period: std::time::Duration,
-    ) -> Vec<(String, Arc<BackendRuntime>)> {
+    pub fn ready_to_terminate_apps(&self, grace_period: std::time::Duration) -> Vec<String> {
         let guard = self.runtime.load();
         guard
             .iter()
@@ -183,7 +178,7 @@ impl ProxyRegistry {
                 let past_grace = drained_started_at.elapsed() >= grace_period;
 
                 if runtime.get_inflight_count() == 0 || past_grace {
-                    return Some((deployment_id.to_owned(), runtime.clone()));
+                    return Some(deployment_id.to_owned());
                 }
 
                 None
