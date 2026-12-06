@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Instant,
@@ -29,9 +29,9 @@ pub struct DeployAppData {
 
 #[derive(Debug, Clone, Default)]
 pub struct BackendRuntime {
-    pub container_id: String,
+    pub container_id: Option<String>,
     pub inflight: Arc<AtomicUsize>,
-    pub drain_started_at: Option<Instant>,
+    pub drain_started_at: Arc<Mutex<Option<Instant>>>,
 }
 
 impl BackendRuntime {
@@ -47,7 +47,18 @@ impl BackendRuntime {
         self.inflight.fetch_sub(1, Ordering::Relaxed);
     }
 
-    pub fn mark_as_draining(&mut self) {
-        self.drain_started_at = Some(Instant::now());
+    pub fn mark_as_draining(&self) {
+        if let Ok(mut guard) = self.drain_started_at.lock() {
+            if guard.is_none() {
+                *guard = Some(Instant::now());
+            }
+        }
+    }
+
+    pub fn drain_started_at(&self) -> Option<Instant> {
+        self.drain_started_at
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(None)
     }
 }

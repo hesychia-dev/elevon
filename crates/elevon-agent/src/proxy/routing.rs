@@ -37,15 +37,22 @@ struct AppEntry {
     deployment_id: String,
     status: DeploymentStatus,
     routing: Option<AppRoutingPayload>,
+    runtime: Arc<BackendRuntime>,
 }
 
 impl From<&DeployAppData> for AppEntry {
     fn from(value: &DeployAppData) -> Self {
+        let runtime = Arc::new(BackendRuntime {
+            container_id: value.container_id.clone(),
+            ..Default::default()
+        });
+
         Self {
             app_id: value.app_id.clone(),
             deployment_id: value.deployment_id.clone(),
             status: value.status.clone(),
             routing: value.routing.clone(),
+            runtime,
         }
     }
 }
@@ -53,7 +60,6 @@ impl From<&DeployAppData> for AppEntry {
 pub struct ProxyRegistry {
     agent: AgentRouting,
     apps: ArcSwap<HashMap<String, Arc<AppEntry>>>,
-    runtime: ArcSwap<HashMap<String, Arc<BackendRuntime>>>,
     domain_registry: DomainRegistry,
     pub dynamic_cert: Arc<DynamicCert>,
 }
@@ -71,13 +77,11 @@ impl ProxyRegistry {
         Self {
             agent: agent_routing,
             apps: ArcSwap::from_pointee(HashMap::new()),
-            runtime: ArcSwap::from_pointee(HashMap::new()),
             domain_registry: DomainRegistry::new(),
             dynamic_cert: Arc::new(dynamic_cert),
         }
     }
 
-    // TODO: Preserve the in-flight counter when upserting an existing deployment.
     // A case where proxy gets restarted and an app gets deployed, a single deployment
     // might be upsrted twice, once by the initial loading and the second time the general deployment.
     // So the only important thing is this case is to prevent accepting any deployments
@@ -85,6 +89,7 @@ impl ProxyRegistry {
     pub fn upsert(&self, app: DeployAppData) -> Result<()> {
         let routing = self.check_deployment(&app)?;
 
+        // TODO: Preserve the in-flight counter when upserting an existing deployment.
         let app_entry = Arc::new(AppEntry::from(&app));
 
         self.apps.rcu(|current| {
@@ -92,20 +97,6 @@ impl ProxyRegistry {
             next.insert(app.deployment_id.clone(), app_entry.clone());
             Arc::new(next)
         });
-
-        if let Some(container_id) = app.container_id.as_ref() {
-            self.runtime.rcu(|current| {
-                let mut next = current.as_ref().clone();
-                next.insert(
-                    app.deployment_id.clone(),
-                    Arc::new(BackendRuntime {
-                        container_id: container_id.to_owned(),
-                        ..Default::default()
-                    }),
-                );
-                next
-            });
-        }
 
         if let Some(routing) = routing {
             self.dynamic_cert
@@ -118,6 +109,7 @@ impl ProxyRegistry {
                         "failed to save/update certificates"
                     )
                 });
+
             self.domain_registry
                 .rebuild_on_insert(app_entry, routing.to_owned())?;
         }
@@ -143,6 +135,9 @@ impl ProxyRegistry {
             }
 
             let mut next = current.as_ref().clone();
+
+            existing.runtime.mark_as_draining();
+
             next.insert(
                 deployment_id.to_owned(),
                 Arc::new(AppEntry {
@@ -150,6 +145,7 @@ impl ProxyRegistry {
                     ..existing.as_ref().clone()
                 }),
             );
+
             Arc::new(next)
         });
 
@@ -158,31 +154,21 @@ impl ProxyRegistry {
                 .rebuild_on_drain(domain, &deployment_id)?;
         }
 
-        self.runtime.rcu(|current| {
-            let mut next = current.as_ref().clone();
-
-            if let Some(runtime) = next.get_mut(&deployment_id) {
-                Arc::make_mut(runtime).mark_as_draining();
-            }
-
-            next
-        });
-
         Ok(())
     }
 
     pub fn ready_to_terminate_apps(&self, grace_period: std::time::Duration) -> Vec<String> {
-        let guard = self.runtime.load();
+        let guard = self.apps.load();
         guard
             .iter()
-            .filter_map(|(deployment_id, runtime)| {
-                let Some(drained_started_at) = runtime.drain_started_at else {
+            .filter_map(|(deployment_id, app)| {
+                let Some(drained_started_at) = app.runtime.drain_started_at() else {
                     return None;
                 };
 
                 let past_grace = drained_started_at.elapsed() >= grace_period;
 
-                if runtime.get_inflight_count() == 0 || past_grace {
+                if app.runtime.get_inflight_count() == 0 || past_grace {
                     return Some(deployment_id.to_owned());
                 }
 
@@ -192,15 +178,6 @@ impl ProxyRegistry {
     }
 
     pub fn remove_drained_app(&self, deployment_id: &str) {
-        self.runtime.rcu(|current| {
-            if !current.contains_key(deployment_id) {
-                return Arc::clone(current);
-            }
-            let mut next = current.as_ref().clone();
-            next.remove(deployment_id);
-            Arc::new(next)
-        });
-
         self.apps.rcu(|current| {
             let mut next = current.as_ref().clone();
             next.retain(|_k, app_entry| app_entry.deployment_id != deployment_id);
@@ -209,7 +186,11 @@ impl ProxyRegistry {
     }
 
     fn get_runtime(&self, deployment_id: &str) -> Option<Arc<BackendRuntime>> {
-        self.runtime.load().get(deployment_id).cloned()
+        self.apps
+            .load()
+            .get(deployment_id)
+            .cloned()
+            .map(|app| app.runtime.clone())
     }
 
     fn agent_http_peer(&self) -> Box<HttpPeer> {
@@ -557,25 +538,25 @@ impl ProxyHttp for ProxyService {
             return Ok(true);
         };
 
-        if let RouteTarget::Static(static_route) = path_route.target.as_ref() {
-            static_route
-                .handle_request(&path_route.props, session)
-                .await?;
-            return Ok(true);
-        }
-
-        let backend = self
+        let backend_runtime = self
             .0
             .get_runtime(&path_route.props.deployment_id)
-            .ok_or_else(|| error_response("server runtime not found", 500))?;
+            .ok_or_else(|| error_response("app runtime not found", 500))?;
 
         // TODO: There is an edge case. OS preempting the thread
         // A scenario where OS preempts a thread which already matched a route in memory,
         // that would pause the request. So the inflight count won't be increased.
         // At the same time that app is marked to be drained. Janitor sees the 0 count and drains it instantly.
         // When OS resumes the thread, the request is also resumed but the container is already stopped.
-        backend.increase_count();
-        ctx.backend_runtime = Some(backend);
+        backend_runtime.increase_count();
+        ctx.backend_runtime = Some(backend_runtime);
+
+        if let RouteTarget::Static(static_route) = path_route.target.as_ref() {
+            static_route
+                .handle_request(&path_route.props, session)
+                .await?;
+            return Ok(true);
+        }
 
         Ok(false)
     }
