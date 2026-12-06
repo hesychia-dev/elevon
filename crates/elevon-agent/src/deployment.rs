@@ -401,23 +401,23 @@ async fn drain_previous(
         )
         .await;
 
+        let mut db = service.db.clone();
+
+        previous
+            .update()
+            .status(DeploymentStatus::Draining)
+            .exec(&mut db)
+            .await
+            .context(
+                "New deployment is active, but failed to mark the previous deployment as draining",
+            )?;
+
         service
             .proxy_socket
             .send(AgentEvent::DrainApp(previous.id.to_string()))
             .await
             .context(
                 "New deployment is active, but failed to request draining the previous deployment",
-            )?;
-
-        let mut db = service.db.clone();
-
-        previous
-            .update()
-            .status(DeploymentStatus::Drained)
-            .exec(&mut db)
-            .await
-            .context(
-                "New deployment is active, but failed to mark the previous deployment as drained",
             )?;
     }
 

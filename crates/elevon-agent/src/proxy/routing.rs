@@ -77,6 +77,11 @@ impl ProxyRegistry {
         }
     }
 
+    // TODO: Preserve the in-flight counter when upserting an existing deployment.
+    // A case where proxy gets restarted and an app gets deployed, a single deployment
+    // might be upsrted twice, once by the initial loading and the second time the general deployment.
+    // So the only important thing is this case is to prevent accepting any deployments
+    // until the proxy is ready to accept them.
     pub fn upsert(&self, app: DeployAppData) -> Result<()> {
         let routing = self.check_deployment(&app)?;
 
@@ -564,7 +569,7 @@ impl ProxyHttp for ProxyService {
             .get_runtime(&path_route.props.deployment_id)
             .ok_or_else(|| error_response("server runtime not found", 500))?;
 
-        // TODO: There is an edege case. OS preempting the thread
+        // TODO: There is an edge case. OS preempting the thread
         // A scenario where OS preempts a thread which already matched a route in memory,
         // that would pause the request. So the inflight count won't be increased.
         // At the same time that app is marked to be drained. Janitor sees the 0 count and drains it instantly.
