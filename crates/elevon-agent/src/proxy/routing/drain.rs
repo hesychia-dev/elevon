@@ -30,6 +30,7 @@ impl BackgroundService for DrainJanitorService {
                 _ = shutdown.changed() => break,
                     _ = tick.tick() => {
                         let grace_period = Duration::from_secs(30);
+                        // TODO: Figure out a way of draining static apps (removing from memory)
                         for deployment_id in self.proxy_registry.ready_to_terminate_apps(grace_period) {
                             // A scenario where this container is a worker, that is working on a task
                             // that takes 60s to finish, `stop_container` will forcefully kill the container,
