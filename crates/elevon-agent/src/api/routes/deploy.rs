@@ -86,6 +86,11 @@ async fn local_drain_app(
 ) -> Result<(), AppError> {
     let mut deployment = Deployment::get_by_id(&mut state.db.get(), deployment_id).await?;
 
+    // Successfully drained, return success
+    if deployment.status == DeploymentStatus::Drained && deployment.container_id.is_none() {
+        return Ok(());
+    }
+
     if deployment.status != DeploymentStatus::Draining {
         return Err(AppError::client(
             StatusCode::BAD_REQUEST,
@@ -95,5 +100,6 @@ async fn local_drain_app(
     }
 
     state.drain_interrupted_drains(&mut deployment).await?;
+
     Ok(())
 }
