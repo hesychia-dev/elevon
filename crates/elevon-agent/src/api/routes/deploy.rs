@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 
 use crate::{
     api::{
-        db::models::{AuthKey, Deployment},
+        db::models::{AuthKey, Deployment, DeploymentStatus},
         middleware::require_unix_socket,
         state::SharedApiState,
         stream::{StreamResponse, lock_action, spawn_streaming_task},
@@ -85,6 +85,15 @@ async fn local_drain_app(
     Path(deployment_id): Path<uuid::Uuid>,
 ) -> Result<(), AppError> {
     let mut deployment = Deployment::get_by_id(&mut state.db.get(), deployment_id).await?;
+
+    if deployment.status != DeploymentStatus::Draining {
+        return Err(AppError::client(
+            StatusCode::BAD_REQUEST,
+            "invalid_deployment_status",
+            "Can only drain deployments that are to be drained",
+        ));
+    }
+
     state.drain_interrupted_drains(&mut deployment).await?;
     Ok(())
 }
