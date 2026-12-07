@@ -87,7 +87,7 @@ unique = true
 
 [[schema.tables]]
 id = 1
-name = "deployment_options"
+name = "apps"
 primary_key = { columns = [{ table = 1, index = 0 }], index = { table = 1, index = 0 } }
 
 [[schema.tables.columns]]
@@ -98,97 +98,37 @@ storage_ty = "Blob"
 
 [[schema.tables.columns]]
 id = { table = 1, index = 1 }
-name = "deployment_id"
-ty = "Bytes"
-storage_ty = "Blob"
+name = "name"
+ty = "String"
+storage_ty = { VarChar = 32 }
 
 [[schema.tables.columns]]
 id = { table = 1, index = 2 }
-name = "role"
+name = "project"
 ty = "String"
-storage_ty = { Enum = { name = "app_role_db", variants = [{ name = "web" }, { name = "worker" }] } }
+storage_ty = "Text"
 
 [[schema.tables.columns]]
 id = { table = 1, index = 3 }
-name = "runtime_cmd"
-ty = "String"
-storage_ty = "Text"
-nullable = true
+name = "keep_releases"
+ty = "U8"
+storage_ty = { UnsignedInteger = 1 }
 
 [[schema.tables.columns]]
 id = { table = 1, index = 4 }
-name = "runtime_restart"
+name = "created_at"
 ty = "String"
 storage_ty = "Text"
-nullable = true
 
 [[schema.tables.columns]]
 id = { table = 1, index = 5 }
-name = "runtime_memory_limit"
-ty = "I64"
-storage_ty = { Integer = 8 }
-nullable = true
-
-[[schema.tables.columns]]
-id = { table = 1, index = 6 }
-name = "runtime_cpu_limit"
-ty = "I64"
-storage_ty = { Integer = 8 }
-nullable = true
-
-[[schema.tables.columns]]
-id = { table = 1, index = 7 }
-name = "runtime_network"
+name = "updated_at"
 ty = "String"
 storage_ty = "Text"
-nullable = true
-
-[[schema.tables.columns]]
-id = { table = 1, index = 8 }
-name = "healthcheck_start_period"
-ty = "U64"
-storage_ty = { UnsignedInteger = 8 }
-
-[[schema.tables.columns]]
-id = { table = 1, index = 9 }
-name = "healthcheck_interval"
-ty = "U64"
-storage_ty = { UnsignedInteger = 8 }
-
-[[schema.tables.columns]]
-id = { table = 1, index = 10 }
-name = "healthcheck_timeout"
-ty = "U64"
-storage_ty = { UnsignedInteger = 8 }
-
-[[schema.tables.columns]]
-id = { table = 1, index = 11 }
-name = "healthcheck_retries"
-ty = "U64"
-storage_ty = { UnsignedInteger = 8 }
-
-[[schema.tables.columns]]
-id = { table = 1, index = 12 }
-name = "healthcheck_stabilization"
-ty = "U64"
-storage_ty = { UnsignedInteger = 8 }
-
-[[schema.tables.columns]]
-id = { table = 1, index = 13 }
-name = "healthcheck_required_successes"
-ty = "U64"
-storage_ty = { UnsignedInteger = 8 }
-
-[[schema.tables.columns]]
-id = { table = 1, index = 14 }
-name = "healthcheck_path"
-ty = "String"
-storage_ty = "Text"
-nullable = true
 
 [[schema.tables.indices]]
 id = { table = 1, index = 0 }
-name = "index_deployment_options_by_id"
+name = "index_apps_by_id"
 on = 1
 columns = [{ column = { table = 1, index = 0 }, op = "Eq", scope = "Partition" }]
 unique = true
@@ -196,10 +136,22 @@ primary_key = true
 
 [[schema.tables.indices]]
 id = { table = 1, index = 1 }
-name = "index_deployment_options_by_deployment_id"
+name = "index_apps_by_name_and_project"
+on = 1
+columns = [{ column = { table = 1, index = 1 }, op = "Eq", scope = "Partition" }, { column = { table = 1, index = 2 }, op = "Eq", scope = "Local" }]
+unique = true
+
+[[schema.tables.indices]]
+id = { table = 1, index = 2 }
+name = "index_apps_by_name"
 on = 1
 columns = [{ column = { table = 1, index = 1 }, op = "Eq", scope = "Partition" }]
-unique = true
+
+[[schema.tables.indices]]
+id = { table = 1, index = 3 }
+name = "index_apps_by_project"
+on = 1
+columns = [{ column = { table = 1, index = 2 }, op = "Eq", scope = "Partition" }]
 
 [[schema.tables]]
 id = 2
@@ -254,35 +206,35 @@ nullable = true
 
 [[schema.tables.columns]]
 id = { table = 2, index = 7 }
-name = "routing_port"
-ty = "U16"
-storage_ty = { UnsignedInteger = 2 }
+name = "routing_config"
+ty = "String"
+storage_ty = { Enum = { name = "deployment_routing_config", variants = [{ name = "server_routing" }, { name = "static_routing" }] } }
 nullable = true
 
 [[schema.tables.columns]]
 id = { table = 2, index = 8 }
-name = "routing_container_port"
+name = "routing_config_inner_internal_port"
 ty = "U16"
 storage_ty = { UnsignedInteger = 2 }
 nullable = true
 
 [[schema.tables.columns]]
 id = { table = 2, index = 9 }
-name = "routing_static_files"
-ty = "Bool"
-storage_ty = "Boolean"
+name = "routing_config_inner_exposed_port"
+ty = "U16"
+storage_ty = { UnsignedInteger = 2 }
 nullable = true
 
 [[schema.tables.columns]]
 id = { table = 2, index = 10 }
-name = "routing_static_files_directory"
+name = "routing_config_inner_directory"
 ty = "String"
 storage_ty = "Text"
 nullable = true
 
 [[schema.tables.columns]]
 id = { table = 2, index = 11 }
-name = "routing_static_files_index"
+name = "routing_config_inner_index"
 ty = "String"
 storage_ty = "Text"
 nullable = true
@@ -291,7 +243,7 @@ nullable = true
 id = { table = 2, index = 12 }
 name = "status"
 ty = "String"
-storage_ty = { Enum = { name = "deployment_status", variants = [{ name = "pending" }, { name = "active" }, { name = "drained" }, { name = "failed" }, { name = "pruned" }] } }
+storage_ty = { Enum = { name = "deployment_status", variants = [{ name = "pending" }, { name = "active" }, { name = "draining" }, { name = "drained" }, { name = "failed" }, { name = "pruned" }] } }
 
 [[schema.tables.columns]]
 id = { table = 2, index = 13 }
@@ -333,7 +285,7 @@ columns = [{ column = { table = 2, index = 3 }, op = "Eq", scope = "Partition" }
 
 [[schema.tables]]
 id = 3
-name = "apps"
+name = "deployment_options"
 primary_key = { columns = [{ table = 3, index = 0 }], index = { table = 3, index = 0 } }
 
 [[schema.tables.columns]]
@@ -344,37 +296,97 @@ storage_ty = "Blob"
 
 [[schema.tables.columns]]
 id = { table = 3, index = 1 }
-name = "name"
-ty = "String"
-storage_ty = { VarChar = 32 }
+name = "deployment_id"
+ty = "Bytes"
+storage_ty = "Blob"
 
 [[schema.tables.columns]]
 id = { table = 3, index = 2 }
-name = "project"
+name = "role"
 ty = "String"
-storage_ty = "Text"
+storage_ty = { Enum = { name = "app_role_db", variants = [{ name = "web" }, { name = "worker" }] } }
 
 [[schema.tables.columns]]
 id = { table = 3, index = 3 }
-name = "keep_releases"
-ty = "U8"
-storage_ty = { UnsignedInteger = 1 }
+name = "runtime_cmd"
+ty = "String"
+storage_ty = "Text"
+nullable = true
 
 [[schema.tables.columns]]
 id = { table = 3, index = 4 }
-name = "created_at"
+name = "runtime_restart"
 ty = "String"
 storage_ty = "Text"
+nullable = true
 
 [[schema.tables.columns]]
 id = { table = 3, index = 5 }
-name = "updated_at"
+name = "runtime_memory_limit"
+ty = "I64"
+storage_ty = { Integer = 8 }
+nullable = true
+
+[[schema.tables.columns]]
+id = { table = 3, index = 6 }
+name = "runtime_cpu_limit"
+ty = "I64"
+storage_ty = { Integer = 8 }
+nullable = true
+
+[[schema.tables.columns]]
+id = { table = 3, index = 7 }
+name = "runtime_network"
 ty = "String"
 storage_ty = "Text"
+nullable = true
+
+[[schema.tables.columns]]
+id = { table = 3, index = 8 }
+name = "healthcheck_start_period"
+ty = "U64"
+storage_ty = { UnsignedInteger = 8 }
+
+[[schema.tables.columns]]
+id = { table = 3, index = 9 }
+name = "healthcheck_interval"
+ty = "U64"
+storage_ty = { UnsignedInteger = 8 }
+
+[[schema.tables.columns]]
+id = { table = 3, index = 10 }
+name = "healthcheck_timeout"
+ty = "U64"
+storage_ty = { UnsignedInteger = 8 }
+
+[[schema.tables.columns]]
+id = { table = 3, index = 11 }
+name = "healthcheck_retries"
+ty = "U64"
+storage_ty = { UnsignedInteger = 8 }
+
+[[schema.tables.columns]]
+id = { table = 3, index = 12 }
+name = "healthcheck_stabilization"
+ty = "U64"
+storage_ty = { UnsignedInteger = 8 }
+
+[[schema.tables.columns]]
+id = { table = 3, index = 13 }
+name = "healthcheck_required_successes"
+ty = "U64"
+storage_ty = { UnsignedInteger = 8 }
+
+[[schema.tables.columns]]
+id = { table = 3, index = 14 }
+name = "healthcheck_path"
+ty = "String"
+storage_ty = "Text"
+nullable = true
 
 [[schema.tables.indices]]
 id = { table = 3, index = 0 }
-name = "index_apps_by_id"
+name = "index_deployment_options_by_id"
 on = 3
 columns = [{ column = { table = 3, index = 0 }, op = "Eq", scope = "Partition" }]
 unique = true
@@ -382,19 +394,7 @@ primary_key = true
 
 [[schema.tables.indices]]
 id = { table = 3, index = 1 }
-name = "index_apps_by_name_and_project"
-on = 3
-columns = [{ column = { table = 3, index = 1 }, op = "Eq", scope = "Partition" }, { column = { table = 3, index = 2 }, op = "Eq", scope = "Local" }]
-unique = true
-
-[[schema.tables.indices]]
-id = { table = 3, index = 2 }
-name = "index_apps_by_name"
+name = "index_deployment_options_by_deployment_id"
 on = 3
 columns = [{ column = { table = 3, index = 1 }, op = "Eq", scope = "Partition" }]
-
-[[schema.tables.indices]]
-id = { table = 3, index = 3 }
-name = "index_apps_by_project"
-on = 3
-columns = [{ column = { table = 3, index = 2 }, op = "Eq", scope = "Partition" }]
+unique = true
