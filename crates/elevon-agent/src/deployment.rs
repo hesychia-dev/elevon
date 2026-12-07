@@ -401,23 +401,23 @@ async fn drain_previous(
         )
         .await;
 
+        let mut db = service.db.clone();
+
+        previous
+            .update()
+            .status(DeploymentStatus::Draining)
+            .exec(&mut db)
+            .await
+            .context(
+                "New deployment is active, but failed to mark the previous deployment as draining",
+            )?;
+
         service
             .proxy_socket
             .send(AgentEvent::DrainApp(previous.id.to_string()))
             .await
             .context(
                 "New deployment is active, but failed to request draining the previous deployment",
-            )?;
-
-        let mut db = service.db.clone();
-
-        previous
-            .update()
-            .status(DeploymentStatus::Drained)
-            .exec(&mut db)
-            .await
-            .context(
-                "New deployment is active, but failed to mark the previous deployment as drained",
             )?;
     }
 
@@ -600,15 +600,15 @@ pub async fn drain_app(
     deployment: &mut Deployment,
     deployment_id: String,
 ) -> Result<()> {
+    deployment
+        .update()
+        .status(DeploymentStatus::Draining)
+        .exec(db)
+        .await?;
+
     state
         .proxy_socket
         .send(AgentEvent::DrainApp(deployment_id))
-        .await?;
-
-    deployment
-        .update()
-        .status(DeploymentStatus::Drained)
-        .exec(db)
         .await?;
 
     Ok(())
@@ -626,12 +626,11 @@ async fn prune_old_releases(
     for mut old_dep in deployments {
         if matches!(
             old_dep.status,
-            DeploymentStatus::Active | DeploymentStatus::Pending | DeploymentStatus::Pruned
+            DeploymentStatus::Active
+                | DeploymentStatus::Pending
+                | DeploymentStatus::Pruned
+                | DeploymentStatus::Draining
         ) {
-            continue;
-        }
-
-        if old_dep.status == DeploymentStatus::Drained && old_dep.container_id.is_none() {
             continue;
         }
 

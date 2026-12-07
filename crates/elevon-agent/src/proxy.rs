@@ -124,6 +124,7 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     };
 
     let proxy_state = ProxyState::new(env);
+    let drain_janitor = DrainJanitorService::new(proxy_state.registry.clone())?;
 
     let config = ServerConf {
         grace_period_seconds: Some(30),
@@ -164,16 +165,13 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     //         },
     //     );
 
-    let drain_janitor = background_service(
-        "drain janitor",
-        DrainJanitorService(proxy_state.registry.clone()),
-    );
+    let drain_janitor = background_service("drain janitor", drain_janitor);
 
     let cloned_state = proxy_state.clone();
     std::thread::spawn(move || {
         run_async(async move {
-            if let Err(err) = cloned_state.load_conainters().await {
-                tracing::error!(%err, "initial container load failed");
+            if let Err(err) = cloned_state.load_deployments().await {
+                tracing::error!(%err, "initial deployments load failed");
                 std::process::exit(1);
             }
         })

@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     middleware,
     response::Result,
     routing::{get, post},
@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 
 use crate::{
     api::{
-        db::models::AuthKey,
+        db::models::{AuthKey, Deployment, DeploymentStatus},
         middleware::require_unix_socket,
         state::SharedApiState,
         stream::{StreamResponse, lock_action, spawn_streaming_task},
@@ -23,7 +23,8 @@ use crate::{
 
 pub fn router() -> Router<SharedApiState> {
     let local_router = Router::new()
-        .route("/containers", get(local_containers))
+        .route("/deployments/load", get(local_deployments_load))
+        .route("/drain/{deployment_id}", post(local_drain_app))
         .route_layer(middleware::from_fn(require_unix_socket));
 
     Router::new()
@@ -72,9 +73,27 @@ async fn rollback(
     }))
 }
 
-async fn local_containers(
+async fn local_deployments_load(
     State(state): State<SharedApiState>,
 ) -> Result<AppJson<Vec<DeployAppData>>, AppError> {
-    let result = state.get_running_route_containers().await?;
+    let result = state.get_running_deployments().await?;
     Ok(AppJson(result))
+}
+
+async fn local_drain_app(
+    State(state): State<SharedApiState>,
+    Path(deployment_id): Path<uuid::Uuid>,
+) -> Result<(), AppError> {
+    let mut deployment = Deployment::get_by_id(&mut state.db.get(), deployment_id).await?;
+
+    if deployment.status != DeploymentStatus::Draining {
+        return Err(AppError::client(
+            StatusCode::BAD_REQUEST,
+            "invalid_deployment_status",
+            "Can only drain deployments that are to be drained",
+        ));
+    }
+
+    state.drain_interrupted_drains(&mut deployment).await?;
+    Ok(())
 }

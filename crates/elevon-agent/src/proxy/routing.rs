@@ -52,7 +52,6 @@ impl From<&DeployAppData> for AppEntry {
 
 pub struct ProxyRegistry {
     agent: AgentRouting,
-    docker: Arc<bollard::Docker>,
     apps: ArcSwap<HashMap<String, Arc<AppEntry>>>,
     runtime: ArcSwap<HashMap<String, Arc<BackendRuntime>>>,
     domain_registry: DomainRegistry,
@@ -71,7 +70,6 @@ impl ProxyRegistry {
 
         Self {
             agent: agent_routing,
-            docker: Arc::new(bollard::Docker::connect_with_defaults().unwrap()),
             apps: ArcSwap::from_pointee(HashMap::new()),
             runtime: ArcSwap::from_pointee(HashMap::new()),
             domain_registry: DomainRegistry::new(),
@@ -79,6 +77,11 @@ impl ProxyRegistry {
         }
     }
 
+    // TODO: Preserve the in-flight counter when upserting an existing deployment.
+    // A case where proxy gets restarted and an app gets deployed, a single deployment
+    // might be upsrted twice, once by the initial loading and the second time the general deployment.
+    // So the only important thing is this case is to prevent accepting any deployments
+    // until the proxy is ready to accept them.
     pub fn upsert(&self, app: DeployAppData) -> Result<()> {
         let routing = self.check_deployment(&app)?;
 
@@ -131,7 +134,7 @@ impl ProxyRegistry {
                 return current.clone();
             };
 
-            if existing.status == DeploymentStatus::Drained {
+            if existing.status == DeploymentStatus::Draining {
                 return current.clone();
             }
 
@@ -143,7 +146,7 @@ impl ProxyRegistry {
             next.insert(
                 deployment_id.to_owned(),
                 Arc::new(AppEntry {
-                    status: DeploymentStatus::Drained,
+                    status: DeploymentStatus::Draining,
                     ..existing.as_ref().clone()
                 }),
             );
@@ -168,10 +171,7 @@ impl ProxyRegistry {
         Ok(())
     }
 
-    pub fn ready_to_terminate_apps(
-        &self,
-        grace_period: std::time::Duration,
-    ) -> Vec<(String, Arc<BackendRuntime>)> {
+    pub fn ready_to_terminate_apps(&self, grace_period: std::time::Duration) -> Vec<String> {
         let guard = self.runtime.load();
         guard
             .iter()
@@ -183,7 +183,7 @@ impl ProxyRegistry {
                 let past_grace = drained_started_at.elapsed() >= grace_period;
 
                 if runtime.get_inflight_count() == 0 || past_grace {
-                    return Some((deployment_id.to_owned(), runtime.clone()));
+                    return Some(deployment_id.to_owned());
                 }
 
                 None
@@ -569,7 +569,7 @@ impl ProxyHttp for ProxyService {
             .get_runtime(&path_route.props.deployment_id)
             .ok_or_else(|| error_response("server runtime not found", 500))?;
 
-        // TODO: There is an edege case. OS preempting the thread
+        // TODO: There is an edge case. OS preempting the thread
         // A scenario where OS preempts a thread which already matched a route in memory,
         // that would pause the request. So the inflight count won't be increased.
         // At the same time that app is marked to be drained. Janitor sees the 0 count and drains it instantly.

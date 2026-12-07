@@ -135,6 +135,7 @@ pub enum DeploymentStatus {
     #[default]
     Pending,
     Active,
+    Draining,
     Drained,
     Failed,
     Pruned,
