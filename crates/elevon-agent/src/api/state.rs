@@ -166,11 +166,6 @@ impl ApiState {
     }
 
     pub async fn drain_interrupted_drains(&self, deployment: &mut Deployment) -> Result<()> {
-        // Successfully drained, return success
-        if deployment.status == DeploymentStatus::Drained && deployment.container_id.is_none() {
-            return Ok(());
-        }
-
         if let Some(container_id) = deployment.container_id.as_deref() {
             let mut should_skip_removal = false;
 

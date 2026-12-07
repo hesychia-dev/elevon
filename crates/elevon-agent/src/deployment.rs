@@ -563,7 +563,6 @@ async fn prepare_app_files(
     Ok(())
 }
 
-// TODO: Rename this function since tis not only a route it upserts
 async fn send_upsert(
     service: &DeploymentService,
     action_state: &ActionState<'_>,
