@@ -719,13 +719,13 @@ mod tests {
     }
 
     #[test]
-    fn test_route_statuses() {
+    fn test_new_deployment_remains_routed_after_old_drains() {
         let proxy_registry = proxy_registry();
 
         proxy_registry
             .upsert(DeployAppData {
-                app_id: "draining".to_string(),
-                deployment_id: "draining".to_string(),
+                app_id: "app".to_string(),
+                deployment_id: "dep_1".to_string(),
                 status: DeploymentStatus::Active,
                 container_id: None,
                 routing: Some(AppRoutingPayload {
@@ -737,26 +737,28 @@ mod tests {
             })
             .unwrap();
 
-        // proxy_registry
-        //     .upsert(DeployAppData {
-        //         app_id: "active".to_string(),
-        //         deployment_id: "active".to_string(),
-        //         status: DeploymentStatus::Active,
-        //         container_id: None,
-        //         routing: Some(AppRoutingPayload {
-        //             domain: "test.com".to_string(),
-        //             path_prefix: Some("/api".to_string()),
-        //             tls: None,
-        //             config: AppRoutingConfigPayload::Server(3001),
-        //         }),
-        //     })
-        //     .unwrap();
+        proxy_registry
+            .upsert(DeployAppData {
+                app_id: "app".to_string(),
+                deployment_id: "dep_2".to_string(),
+                status: DeploymentStatus::Active,
+                container_id: None,
+                routing: Some(AppRoutingPayload {
+                    domain: "test.com".to_string(),
+                    path_prefix: Some("/api".to_string()),
+                    tls: None,
+                    config: AppRoutingConfigPayload::Server(3001),
+                }),
+            })
+            .unwrap();
+
+        proxy_registry.drain("dep_1".to_string()).unwrap();
 
         let req = proxy_registry
             .domain_registry
             .find_path_route("test.com", "/api")
             .unwrap();
 
-        assert_eq!(req.props.app_id, "active".to_string());
+        assert_eq!(req.props.deployment_id, "dep_2".to_string());
     }
 }
