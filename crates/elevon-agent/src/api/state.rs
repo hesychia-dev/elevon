@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use bollard::query_parameters::RemoveContainerOptions;
-use elevon_contracts::deploy::config::AppRoutingPayload;
 use elevon_fs::agent::{AgentPath, AppEnvOptions, remove_app_files};
 use tokio::sync::RwLock;
 
 use crate::api::db::AgentDb;
+use crate::api::db::models::deployment::DeploymentRoutingConfig;
 use crate::api::db::models::{Deployment, DeploymentStatus};
 use crate::deployment::container::check_container_state;
 use crate::env::ElevonEnv;
@@ -96,33 +96,39 @@ impl ApiState {
     pub async fn get_running_route_containers(&self) -> Result<Vec<DeployAppData>> {
         let mut db = self.db.get();
 
-        let deployments =
-            Deployment::filter(Deployment::fields().status().eq(DeploymentStatus::Active))
-                .include(Deployment::fields().app())
-                .exec(&mut db)
-                .await?;
+        let deployments = Deployment::filter(
+            Deployment::fields()
+                .status()
+                .eq(DeploymentStatus::Active)
+                .or(Deployment::fields().status().eq(DeploymentStatus::Drained)),
+        )
+        .include(Deployment::fields().app())
+        .exec(&mut db)
+        .await?;
 
         let mut routes: Vec<DeployAppData> = Vec::new();
 
         for mut deployment in deployments {
             let app = deployment.app.get();
 
-            let deployment_status = if let Some(container_id) = &deployment.container_id {
-                check_container_state(&self.docker, container_id, false).await
-            } else if deployment
+            let container_id = deployment.container_id.as_ref();
+            let is_static_deployment = deployment
                 .routing
                 .as_ref()
-                .is_some_and(|routing| routing.static_files.is_some())
-            {
-                deployment.status.clone()
-            } else {
-                DeploymentStatus::Failed
+                .is_some_and(|r| matches!(r.config, DeploymentRoutingConfig::StaticRouting(_)));
+
+            let mut container_status = match (container_id, is_static_deployment) {
+                (Some(container_id), false) => {
+                    check_container_state(&self.docker, container_id, false).await
+                }
+                (None, true) => deployment.status.clone(),
+                _ => DeploymentStatus::Failed,
             };
 
-            if deployment_status != DeploymentStatus::Active {
+            if container_status != DeploymentStatus::Active {
                 deployment
                     .update()
-                    .status(deployment_status)
+                    .status(container_status)
                     .exec(&mut db)
                     .await?;
 
@@ -131,16 +137,18 @@ impl ApiState {
                 continue;
             }
 
-            if deployment.routing.is_none() {
-                continue;
+            if deployment.status == DeploymentStatus::Drained
+                && container_status == DeploymentStatus::Active
+            {
+                container_status = DeploymentStatus::Drained;
             }
 
             let route_config = DeployAppData {
                 app_id: app.id.to_string(),
                 deployment_id: deployment.id.to_string(),
-                status: deployment_status,
+                status: container_status,
                 container_id: deployment.container_id.clone(),
-                routing: deployment.routing.as_ref().map(AppRoutingPayload::from),
+                routing: deployment.routing.as_ref().map(|r| r.for_proxy()),
             };
 
             routes.push(route_config);

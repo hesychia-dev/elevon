@@ -12,7 +12,6 @@ tar.workspace = true
 tempfile = "3.27.0"
 
 anyhow.workspace = true
-arc-swap.workspace = true
 dotenvy = { workspace = true, optional = true }
 reqwest.workspace = true
 serde.workspace = true

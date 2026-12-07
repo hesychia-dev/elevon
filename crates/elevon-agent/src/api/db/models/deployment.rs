@@ -3,8 +3,9 @@ use std::str::FromStr;
 use anyhow::Result;
 use bollard::plugin::RestartPolicyNameEnum;
 use elevon_contracts::deploy::{
-    AppPayload, AppRuntimeOptions,
-    config::{AppHealthCheckConfig, AppRoutingPayload, StaticConfig},
+    AppPayload, AppRoutingConfigPayload, AppRoutingConfigTrait, AppRoutingPayload,
+    AppRuntimeOptions,
+    config::{AppHealthCheckConfig, StaticRoutingConfig},
 };
 use serde::{Deserialize, Serialize};
 use strum_macros::{Display, EnumString};
@@ -143,16 +144,26 @@ pub enum DeploymentStatus {
 pub struct DeploymentRouting {
     pub domain: String,
     pub path_prefix: Option<String>,
-    pub port: Option<u16>,
-    pub container_port: Option<u16>,
-    pub static_files: Option<DeploymentStaticWeb>,
+    pub config: DeploymentRoutingConfig,
 }
 
 impl DeploymentRouting {
-    pub fn container_payload(&self) -> AppRoutingPayload {
-        let mut routing = AppRoutingPayload::from(self);
-        routing.port = self.container_port;
-        routing
+    pub fn for_proxy(&self) -> AppRoutingPayload {
+        AppRoutingPayload {
+            domain: self.domain.clone(),
+            path_prefix: self.path_prefix.clone(),
+            config: self.config.clone().for_proxy(),
+            tls: None,
+        }
+    }
+
+    pub fn for_deployment(&self) -> AppRoutingPayload {
+        AppRoutingPayload {
+            domain: self.domain.clone(),
+            path_prefix: self.path_prefix.clone(),
+            config: self.config.clone().for_deployment(),
+            tls: None,
+        }
     }
 }
 
@@ -161,33 +172,36 @@ impl From<&AppRoutingPayload> for DeploymentRouting {
         Self {
             domain: value.domain.clone(),
             path_prefix: value.path_prefix.clone(),
-            port: None,
-            container_port: value.port,
-            static_files: value.static_files.as_ref().map(DeploymentStaticWeb::from),
-        }
-    }
-}
-
-impl From<&DeploymentRouting> for AppRoutingPayload {
-    fn from(value: &DeploymentRouting) -> Self {
-        Self {
-            domain: value.domain.clone(),
-            path_prefix: value.path_prefix.clone(),
-            port: value.port,
-            static_files: value.static_files.as_ref().map(StaticConfig::from),
-            ..Default::default()
+            config: value.config.clone().into(),
         }
     }
 }
 
 #[derive(Debug, Clone, toasty::Embed)]
-pub struct DeploymentStaticWeb {
+pub struct DeploymentServerRouting {
+    pub internal_port: u16,
+    /// Having this optional is not ideal so 0 will be its default port
+    /// before the contianer actually starts running.
+    pub exposed_port: u16,
+}
+
+#[derive(Debug, Clone, toasty::Embed)]
+pub struct DeploymentStaticRouting {
     pub directory: String,
     pub index: String,
 }
 
-impl From<&StaticConfig> for DeploymentStaticWeb {
-    fn from(value: &StaticConfig) -> Self {
+impl From<StaticRoutingConfig> for DeploymentStaticRouting {
+    fn from(value: StaticRoutingConfig) -> Self {
+        Self {
+            directory: value.directory.clone(),
+            index: value.index,
+        }
+    }
+}
+
+impl From<&DeploymentStaticRouting> for StaticRoutingConfig {
+    fn from(value: &DeploymentStaticRouting) -> Self {
         Self {
             directory: value.directory.clone(),
             index: value.index.clone(),
@@ -195,11 +209,65 @@ impl From<&StaticConfig> for DeploymentStaticWeb {
     }
 }
 
-impl From<&DeploymentStaticWeb> for StaticConfig {
-    fn from(value: &DeploymentStaticWeb) -> Self {
-        Self {
-            directory: value.directory.clone(),
-            index: value.index.clone(),
+#[derive(Debug, Clone, toasty::Embed)]
+pub enum DeploymentRoutingConfig {
+    ServerRouting(DeploymentServerRouting),
+    StaticRouting(DeploymentStaticRouting),
+}
+
+impl DeploymentRoutingConfig {
+    fn for_proxy(&self) -> AppRoutingConfigPayload {
+        match self {
+            DeploymentRoutingConfig::ServerRouting(server_routing) => {
+                AppRoutingConfigPayload::Server(server_routing.exposed_port)
+            }
+            DeploymentRoutingConfig::StaticRouting(static_config) => {
+                AppRoutingConfigPayload::Static(static_config.into())
+            }
+        }
+    }
+
+    fn for_deployment(&self) -> AppRoutingConfigPayload {
+        match self {
+            DeploymentRoutingConfig::ServerRouting(server_routing) => {
+                AppRoutingConfigPayload::Server(server_routing.internal_port)
+            }
+            DeploymentRoutingConfig::StaticRouting(static_config) => {
+                AppRoutingConfigPayload::Static(static_config.into())
+            }
+        }
+    }
+}
+
+impl AppRoutingConfigTrait for DeploymentRoutingConfig {
+    type StaticConfig = DeploymentStaticRouting;
+
+    fn port(&self) -> Option<u16> {
+        match self {
+            Self::ServerRouting(server_routing) => Some(server_routing.exposed_port.clone()),
+            Self::StaticRouting(_) => None,
+        }
+    }
+
+    fn static_config(&self) -> Option<Self::StaticConfig> {
+        match self {
+            Self::StaticRouting(static_config) => Some(static_config.clone()),
+            Self::ServerRouting(_) => None,
+        }
+    }
+}
+
+impl From<AppRoutingConfigPayload> for DeploymentRoutingConfig {
+    fn from(value: AppRoutingConfigPayload) -> Self {
+        match value {
+            AppRoutingConfigPayload::Server(port) => Self::ServerRouting(DeploymentServerRouting {
+                internal_port: port,
+                // Setting the port to 0 is fine here since this is only used while creating a fresh deployment row.
+                exposed_port: 0,
+            }),
+            AppRoutingConfigPayload::Static(static_config) => {
+                Self::StaticRouting(static_config.into())
+            }
         }
     }
 }
@@ -239,7 +307,7 @@ impl TabledView for Deployment {
             port: self
                 .routing
                 .as_ref()
-                .and_then(|r| r.port)
+                .and_then(|r| r.config.port())
                 .map(|p| p.to_string())
                 .unwrap_or_else(Self::default_value),
             status: self.status.to_string(),
@@ -361,34 +429,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn routing_keeps_container_and_host_ports_separate() {
-        let payload = AppRoutingPayload {
-            domain: "example.com".to_string(),
-            port: Some(3000),
-            ..Default::default()
-        };
-
-        let mut routing = DeploymentRouting::from(&payload);
-        assert_eq!(routing.container_port, Some(3000));
-        assert_eq!(routing.port, None);
-
-        routing.port = Some(3334);
-
-        assert_eq!(routing.container_payload().port, Some(3000));
-        assert_eq!(AppRoutingPayload::from(&routing).port, Some(3334));
-    }
-
-    #[test]
-    fn routing_does_not_guess_a_missing_container_port() {
+    fn routing_uses_exposed_port_for_proxy_and_internal_port_for_deployment() {
         let routing = DeploymentRouting {
             domain: "example.com".to_string(),
             path_prefix: None,
-            port: Some(3334),
-            container_port: None,
-            static_files: None,
+            config: DeploymentRoutingConfig::ServerRouting(DeploymentServerRouting {
+                internal_port: 3000,
+                exposed_port: 4567,
+            }),
         };
 
-        assert_eq!(routing.container_payload().port, None);
-        assert_eq!(AppRoutingPayload::from(&routing).port, Some(3334));
+        assert_eq!(
+            routing.for_proxy().config,
+            AppRoutingConfigPayload::Server(4567)
+        );
+        assert_eq!(
+            routing.for_deployment().config,
+            AppRoutingConfigPayload::Server(3000)
+        );
     }
 }
