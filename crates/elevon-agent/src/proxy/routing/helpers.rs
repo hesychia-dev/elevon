@@ -95,6 +95,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_extract_domain() {
+        let host = HeaderValue::from_static("test.com:6188");
+        assert_eq!(extract_domain(&host), Some("test.com"));
+
+        let host = HeaderValue::from_static("test.com");
+        assert_eq!(extract_domain(&host), Some("test.com"));
+    }
+
+    #[test]
     fn test_uri_rewrite() {
         let uri_1 = Uri::from_static("http://test.com:80/api");
         let rewrite_1 = uri_rewrite(uri_1, None).unwrap();

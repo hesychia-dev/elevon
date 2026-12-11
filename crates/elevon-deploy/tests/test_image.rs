@@ -1,6 +1,7 @@
 use anyhow::Result;
 use elevon_config::ElevonConfig;
 use elevon_deploy::{
+    cli::BuildArgs,
     config::{Config, registry::RegistryConfig},
     image::{build_image, push_image},
 };
@@ -22,8 +23,6 @@ fn get_config() -> Result<(Config, RegistryConfig)> {
 #[tokio::test]
 #[cfg(feature = "heavy_tests")]
 async fn test_build_and_push_image() -> Result<()> {
-    use elevon_deploy::cli::BuildArgs;
-
     let (config, registry_config) = get_config()?;
 
     build_image(
