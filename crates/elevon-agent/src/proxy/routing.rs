@@ -1,4 +1,5 @@
-pub mod drain;
+mod drain;
+mod health_check;
 mod helpers;
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
@@ -25,6 +26,8 @@ use crate::{
         types::{BackendRuntime, DeployAppData},
     },
 };
+
+pub use {drain::DrainJanitor, health_check::HealthCheck};
 
 pub struct AgentRouting {
     pub domain: String,
@@ -226,6 +229,58 @@ impl ProxyRegistry {
     }
 }
 
+struct DomainRegistry(ArcSwap<HashMap<String, Arc<DomainRouteTable>>>);
+
+impl DomainRegistry {
+    fn new() -> Self {
+        Self(ArcSwap::from_pointee(HashMap::new()))
+    }
+
+    fn rebuild_on_insert(
+        &self,
+        app_entry: Arc<AppEntry>,
+        routing: AppRoutingPayload,
+    ) -> Result<()> {
+        let domain = routing.domain.clone();
+        let current = self.0.load();
+        let table = current.get(&domain).cloned().unwrap_or_default();
+        let rebuilt = Arc::new(table.rebuild_on_insert(app_entry, &routing)?);
+
+        self.0.rcu(|current| {
+            let mut next = (**current).clone();
+            next.insert(domain.clone(), rebuilt.clone());
+            next
+        });
+
+        Ok(())
+    }
+
+    fn rebuild_on_drain(&self, domain: String, deployment_id: &str) -> Result<()> {
+        let current = self.0.load();
+        let Some(table) = current.get(&domain).cloned() else {
+            return Ok(());
+        };
+        let rebuilt = Arc::new(table.rebuild_on_drain(deployment_id)?);
+
+        self.0.rcu(|current| {
+            let mut next = (**current).clone();
+            next.insert(domain.clone(), rebuilt.clone());
+            next
+        });
+
+        Ok(())
+    }
+
+    fn find_path_route(&self, domain: &str, request_path: &str) -> Option<PathRoute> {
+        let registry = self.0.load();
+        let table = registry.get(domain)?;
+
+        let path_route = table.clone().match_path(request_path)?.clone();
+
+        Some(path_route)
+    }
+}
+
 trait RouteBuilder: Sized {
     type BuildProps;
 
@@ -421,58 +476,6 @@ impl DomainRouteTable {
             let a_len = a.props.path_prefix.as_deref().unwrap_or_default().len();
             b_len.cmp(&a_len)
         });
-    }
-}
-
-struct DomainRegistry(ArcSwap<HashMap<String, Arc<DomainRouteTable>>>);
-
-impl DomainRegistry {
-    fn new() -> Self {
-        Self(ArcSwap::from_pointee(HashMap::new()))
-    }
-
-    fn rebuild_on_insert(
-        &self,
-        app_entry: Arc<AppEntry>,
-        routing: AppRoutingPayload,
-    ) -> Result<()> {
-        let domain = routing.domain.clone();
-        let current = self.0.load();
-        let table = current.get(&domain).cloned().unwrap_or_default();
-        let rebuilt = Arc::new(table.rebuild_on_insert(app_entry, &routing)?);
-
-        self.0.rcu(|current| {
-            let mut next = (**current).clone();
-            next.insert(domain.clone(), rebuilt.clone());
-            next
-        });
-
-        Ok(())
-    }
-
-    fn rebuild_on_drain(&self, domain: String, deployment_id: &str) -> Result<()> {
-        let current = self.0.load();
-        let Some(table) = current.get(&domain).cloned() else {
-            return Ok(());
-        };
-        let rebuilt = Arc::new(table.rebuild_on_drain(deployment_id)?);
-
-        self.0.rcu(|current| {
-            let mut next = (**current).clone();
-            next.insert(domain.clone(), rebuilt.clone());
-            next
-        });
-
-        Ok(())
-    }
-
-    fn find_path_route(&self, domain: &str, request_path: &str) -> Option<PathRoute> {
-        let registry = self.0.load();
-        let table = registry.get(domain)?;
-
-        let path_route = table.clone().match_path(request_path)?.clone();
-
-        Some(path_route)
     }
 }
 
