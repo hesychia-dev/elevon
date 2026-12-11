@@ -18,84 +18,12 @@ use pingora::{
 use crate::{
     env::ElevonEnv,
     proxy::{
-        routing::{ProxyService, drain::DrainJanitorService},
+        routing::{DrainJanitor, HealthCheck, ProxyService},
         socket::SocketService,
         state::ProxyState,
         tls::SharedTlsCert,
     },
 };
-
-// pub struct LbHealthCheck {
-//     pub state: Arc<ProxyState>,
-// }
-//
-// #[async_trait]
-// impl BackgroundService for LbHealthCheck {
-//     async fn start(&self, mut shutdown: ShutdownWatch) {
-//         let mut tick = tokio::time::interval(Duration::from_secs(1));
-//         loop {
-//             tokio::select! {
-//                 _ = shutdown.changed() => break,
-//                     _ = tick.tick() => {
-//                         let lbs: Vec<_> = self.state.lbs.load_full().values().cloned().collect();
-//                         stream::iter(lbs)
-//                             .for_each_concurrent(32, |lb| async move {
-//                                 lb.backends().run_health_check(true).await;
-//                             })
-//                             .await;
-//                     }
-//             }
-//         }
-//     }
-// }
-
-// pub struct DrainJanitor {
-//     pub state: Arc<ProxyState>,
-// }
-//
-// #[async_trait]
-// impl BackgroundService for DrainJanitor {
-//     async fn start(&self, mut shutdown: ShutdownWatch) {
-//         let mut tick = tokio::time::interval(Duration::from_secs(2));
-//         loop {
-//             tokio::select! {
-//                 _ = shutdown.changed() => break,
-//                 _ = tick.tick() => {
-//                     let grace = Duration::from_secs(30);
-//                     for (deployment_id, container_id) in self.state.ready_to_terminate(grace) {
-//                         // A scenario where this container is a worker, that is working on a task
-//                         // that takes 60s to finish, `stop_container` will forcefully kill the container,
-//                         // since Docker first sends SIGTERM, wait for ~10 seconds and then if the container,
-//                         // doesn't exit automatically Docker sends SIGKILL and forcefully kills the container.
-//                         // Meaning the worker might not have finished the task it was working on.
-//                         //
-//                         // A solution to this would be having a configurable timeout option in `apps.runtime` settings.
-//
-//                         if let Some(container_id) = container_id {
-//                             if let Err(err) = self.state.docker
-//                                 .stop_container(&container_id, None)
-//                                 .await
-//                             {
-//                                 tracing::warn!(%container_id, %err, "failed to stop container");
-//                                 // TODO: If it fails just delete from the db
-//                                 continue;
-//                             }
-//
-//                             let _ = self.state.docker
-//                                 .remove_container(&container_id, None)
-//                                 .await;
-//                         }
-//
-//                         self.state.remove_backend(&deployment_id);
-//                         tracing::info!(%deployment_id, "drained deployment terminated");
-//                         let routes = self.state.routes.load();
-//                         tracing::info!("current routes: {:?}", routes);
-//                     }
-//                 }
-//             }
-//         }
-//     }
-// }
 
 pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     // In development, run HTTP on port 6188.
@@ -124,7 +52,8 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     };
 
     let proxy_state = ProxyState::new(env);
-    let drain_janitor = DrainJanitorService::new(proxy_state.registry.clone())?;
+    let drain_janitor = DrainJanitor::new(proxy_state.registry.clone())?;
+    let health_check = HealthCheck(proxy_state.registry.clone());
 
     let config = ServerConf {
         grace_period_seconds: Some(30),
@@ -157,14 +86,7 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
     }
 
     let control = background_service("socket control", SocketService(proxy_state.clone()));
-
-    //     let lb_health_check = background_service(
-    //         "lb health check",
-    //         LbHealthCheck {
-    //             state: proxy_state.clone(),
-    //         },
-    //     );
-
+    let lb_health_check = background_service("lb health check", health_check);
     let drain_janitor = background_service("drain janitor", drain_janitor);
 
     let cloned_state = proxy_state.clone();
@@ -186,7 +108,7 @@ pub fn run_proxy(env: &ElevonEnv, upgrade: bool) -> anyhow::Result<()> {
 
     server.add_service(lb);
     server.add_service(control);
-    // server.add_service(lb_health_check);
+    server.add_service(lb_health_check);
     server.add_service(drain_janitor);
     server.run(RunArgs::default());
 

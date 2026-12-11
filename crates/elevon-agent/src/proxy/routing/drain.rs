@@ -1,17 +1,16 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
-use async_trait::async_trait;
 use pingora::{server::ShutdownWatch, services::background::BackgroundService};
 
 use crate::{proxy::routing::ProxyRegistry, socket::UnixClient};
 
-pub struct DrainJanitorService {
+pub struct DrainJanitor {
     proxy_registry: Arc<ProxyRegistry>,
     unix_client: UnixClient,
 }
 
-impl DrainJanitorService {
+impl DrainJanitor {
     pub fn new(proxy_registry: Arc<ProxyRegistry>) -> Result<Self> {
         let unix_client = UnixClient::new()?;
         Ok(Self {
@@ -21,8 +20,8 @@ impl DrainJanitorService {
     }
 }
 
-#[async_trait]
-impl BackgroundService for DrainJanitorService {
+#[async_trait::async_trait]
+impl BackgroundService for DrainJanitor {
     async fn start(&self, mut shutdown: ShutdownWatch) {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         loop {
