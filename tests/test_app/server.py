@@ -16,6 +16,6 @@ class SimpleHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = HTTPServer(("0.0.0.0", 8000), SimpleHandler)
-    print("Starting mock server on port 8000...")
+    server = HTTPServer(("127.0.0.1", 8080), SimpleHandler)
+    print("Starting mock server on port 8080...")
     server.serve_forever()
