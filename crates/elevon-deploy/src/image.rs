@@ -17,7 +17,7 @@ use crate::{
     util::get_image_tag,
 };
 
-use self::progress::{ProgressMode, drain_progress_stream, print_success};
+use self::progress::{drain_progress_stream, print_success};
 
 #[tracing::instrument(
     name = "build",
@@ -73,7 +73,7 @@ pub async fn build_image(
     let tar = util::tar_context(image_props.build_context)?;
     let stream = docker.build_image(options, None, Some(body_full(tar.into())));
 
-    drain_progress_stream(stream, ProgressMode::Build, "build").await?;
+    drain_progress_stream(stream, "build").await?;
 
     print_success(&format!("Built {}", image_props.image_reference));
 
@@ -113,7 +113,8 @@ pub async fn push_image(
         Some(options),
         Some(image_props.credentials),
     );
-    drain_progress_stream(stream, ProgressMode::Push, "push").await?;
+
+    drain_progress_stream(stream, "push").await?;
 
     print_success(&format!("Pushed {}", image_props.image_reference));
 
